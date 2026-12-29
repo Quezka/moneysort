@@ -15,3 +15,7 @@ __pycache__/
 camera_calib.json
 nozzle_calib.json
 center_settings.json
+
+# recognition API key and machine data (counts, coin photos, settings)
+secrets/
+data/

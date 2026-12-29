@@ -1,0 +1,87 @@
+"""The DeepSeek client against a local fake server: no real request, no key needed."""
+import json
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+from moneysort.recognise import DeepSeek, Offline, Refused
+
+KEY = "sk-very-secret"
+
+
+class Fake(BaseHTTPRequestHandler):
+    status, reply, seen = 200, b"", None
+
+    def do_POST(self):
+        Fake.seen = (dict(self.headers), json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        self.send_response(Fake.status)
+        self.end_headers()
+        self.wfile.write(Fake.reply)
+
+    def log_message(self, *a):
+        pass
+
+
+def answer(content, finish="stop"):
+    return json.dumps({"choices": [{"message": {"content": content}, "finish_reason": finish}],
+                       "usage": {"prompt_tokens": 700, "completion_tokens": 40}}).encode()
+
+
+class DeepSeekTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = HTTPServer(("127.0.0.1", 0), Fake)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def setUp(self):
+        self.r = DeepSeek(KEY, url=f"http://127.0.0.1:{self.srv.server_port}/", timeout=2)
+
+    def ask(self, status, reply):
+        Fake.status, Fake.reply = status, reply
+        return self.r.identify(b"\xff\xd8jpeg", 22.3)
+
+    def test_good_answer(self):
+        c = self.ask(200, answer('{"known":true,"currency":"USD","amount":"0.25","confidence":0.9}'))
+        self.assertEqual(c.key, "USD:0.25")
+        head, body = Fake.seen
+        self.assertEqual(head["Authorization"], f"Bearer {KEY}")
+        self.assertEqual((body["model"], body["response_format"], body["thinking"]),
+                         ("deepseek-flash", {"type": "json_object"}, {"type": "disabled"}))
+        self.assertIn("22.3 mm", body["messages"][1]["content"][0]["text"])
+        self.assertTrue(body["messages"][1]["content"][1]["image_url"]["url"].startswith("data:image/jpeg;base64,"))
+        self.assertEqual(self.r.tokens, {"in": 700, "out": 40})
+
+    def test_unsure_blank_or_cut_off_is_none(self):
+        good = '{"known":true,"currency":"USD","amount":"0.25","confidence":0.9}'
+        self.assertIsNone(self.ask(200, answer("     ")))
+        self.assertIsNone(self.ask(200, answer('{"known": false}')))
+        self.assertIsNone(self.ask(200, answer(good, finish="length")))
+        self.assertIsNone(self.ask(200, answer(good, finish="content_filter")))
+
+    def test_errors_a_person_must_fix(self):
+        for code in (400, 401, 402, 422):
+            with self.assertRaises(Refused) as e:
+                self.ask(code, KEY.encode())
+            self.assertNotIn(KEY, str(e.exception))
+
+    def test_errors_worth_retrying(self):
+        for code in (429, 500, 503):
+            with self.assertRaises(Offline) as e:
+                self.ask(code, KEY.encode())
+            self.assertNotIn(KEY, str(e.exception))
+        for junk in (b"<html>", b"[]", b'{"choices":[]}'):
+            with self.assertRaises(Offline):
+                self.ask(200, junk)
+
+    def test_no_connection(self):
+        with self.assertRaises(Offline):
+            DeepSeek(KEY, url="http://127.0.0.1:1/", timeout=1).identify(b"x")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -16,8 +16,8 @@ import time
 try:
     import numpy as np
     import cv2
-    import pyrealsense2 as rs
     from moneysort import vision
+    import pyrealsense2 as rs            # last: sim.SimCamera needs the ones above, not this
     _LIBS = True
 except ImportError as e:                 # noqa: F841 -- reported via Camera.error
     _LIBS = False
@@ -202,6 +202,15 @@ class Camera:
         (dx, dy), resp = cv2.phaseCorrelate(ref, cur, win)
         return {"dx": float(dx) * 2.0, "dy": float(dy) * 2.0, "response": float(resp)}
 
+    @staticmethod
+    def _deproject(intr, x, y, d):
+        return rs.rs2_deproject_pixel_to_point(intr, [x, y], d)
+
+    def frame(self):
+        """(BGR picture, focal length in px) for measuring a coin, or None if there is no picture."""
+        with self._lock:
+            return None if self._color is None else (self._color.copy(), float(self._intr.fx))
+
     def detect(self, **params):
         """Detect coins on the latest frame -> (coins, annotated_jpeg)."""
         with self._lock:                              # grab copies, then work unlocked
@@ -223,7 +232,7 @@ class Camera:
 
         coins, annotated = vision.detect_coins(
             img, depth_at,
-            lambda x, y, d: rs.rs2_deproject_pixel_to_point(intr, [x, y], d),
+            lambda x, y, d: self._deproject(intr, x, y, d),
             **params)
         coins = self._hold_missed(coins, img, annotated, params.get("square", True))
         return coins, self._encode(annotated)

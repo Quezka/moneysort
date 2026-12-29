@@ -1,0 +1,107 @@
+"""Ask an online vision model what a coin is.
+
+A recogniser is anything with `identify(jpeg, diameter_mm) -> CoinId | None`. None = it looked and is not
+sure. It raises Offline when trying again later may work, and Refused when a person has to act (wrong key,
+no credit). Only the close-up of the coin and its diameter are sent. The key never appears in a message.
+
+API: https://api-docs.deepseek.com/guides/vision (OpenAI-style chat completions, JSON output).
+"""
+import base64
+import http.client
+import json
+import os
+import ssl
+import urllib.error
+import urllib.request
+
+from moneysort.domain.coins import parse_answer
+
+URL = "https://api.deepseek.com/chat/completions"
+MODEL = "deepseek-flash"
+KEY_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "secrets", "deepseek.key")
+
+PROMPT = """You identify coins for a sorting machine. The photo shows one coin from above, either side, any country, \
+any rotation. Use the text, numerals, portrait or emblem, metal colour and the measured diameter together.
+The diameter is measured by a camera and can be off by about 1 mm.
+Answer with one json object and nothing else:
+{"known": true, "country": "Italy", "currency": "EUR", "amount": "0.20", "confidence": 0.95}
+- currency: ISO 4217 code of the coin (EUR, USD, RUB, CNY, JPY, GBP, ...).
+- amount: face value in the main unit, as a string. 20 euro cents is "0.20", a US quarter is "0.25", 5 roubles is "5", \
+5 jiao is "0.5", 100 yen is "100".
+- confidence: 0 to 1, how sure you are of both currency and amount.
+If it is not a coin, is a token, is unreadable, or two answers are plausible, answer {"known": false}.
+Never guess: a wrong answer puts money in the wrong bin, "known": false only puts it aside."""
+
+
+class Offline(Exception):
+    """No answer now; the same request may work later."""
+
+
+class Refused(Exception):
+    """The service will not answer until someone fixes something."""
+
+
+def load_key(path=KEY_FILE):
+    key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+    if not key:
+        try:
+            with open(path) as f:
+                key = f.read().strip()
+        except OSError:
+            pass
+    if not key:
+        raise Refused("no recognition key: save it in secrets/deepseek.key")
+    return key
+
+
+class DeepSeek:
+    def __init__(self, key=None, model=MODEL, timeout=30.0, thinking=False, url=URL):
+        self._key = key
+        self.model, self.timeout, self.thinking, self.url = model, timeout, thinking, url
+        self.tokens = {"in": 0, "out": 0}           # used since start, for a cost estimate
+
+    def body(self, jpeg, diameter_mm):
+        size = f"Measured diameter: {diameter_mm:.1f} mm." if diameter_mm else "Diameter not measured."
+        return {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": PROMPT},
+                {"role": "user", "content": [
+                    {"type": "text", "text": size + " Which coin is this? Answer in json."},
+                    {"type": "image_url",
+                     "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}},
+                ]}],
+            "response_format": {"type": "json_object"},
+            "thinking": {"type": "enabled" if self.thinking else "disabled"},
+            "max_tokens": 4000 if self.thinking else 300,
+        }
+
+    def identify(self, jpeg, diameter_mm=None):
+        key = self._key or load_key()
+        req = urllib.request.Request(self.url, data=json.dumps(self.body(jpeg, diameter_mm)).encode(), headers={
+            "Content-Type": "application/json", "Authorization": f"Bearer {key}"})
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                d = json.load(r)
+        except urllib.error.HTTPError as e:
+            e.close()
+            if e.code == 401:
+                raise Refused("the recognition key is not valid") from None
+            if e.code == 402:
+                raise Refused("the recognition account has no credit left") from None
+            if e.code == 429 or e.code == 408 or e.code >= 500:
+                raise Offline(f"recognition service busy ({e.code})") from None
+            raise Refused(f"the recognition service rejected the request ({e.code})") from None
+        except (OSError, ssl.SSLError, http.client.HTTPException, ValueError) as e:
+            raise Offline(f"recognition service not reachable ({type(e).__name__})") from None
+        try:
+            choice = d["choices"][0]
+            text, finish = choice["message"]["content"], choice.get("finish_reason")
+        except (KeyError, IndexError, TypeError):
+            raise Offline("recognition service sent an unreadable answer") from None
+        usage = d.get("usage") or {}
+        self.tokens["in"] += usage.get("prompt_tokens") or 0
+        self.tokens["out"] += usage.get("completion_tokens") or 0
+        if finish == "insufficient_system_resource":
+            raise Offline("recognition service busy")
+        return parse_answer(text) if finish == "stop" else None
