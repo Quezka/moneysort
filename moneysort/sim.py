@@ -132,6 +132,9 @@ class SimCamera(Camera):
         g = cv2.resize(self._table, (SX, SY), interpolation=cv2.INTER_CUBIC)
         self._table = cv2.addWeighted(cv2.merge([g, g, g]), 0.25, np.full((SY, SX, 3), (75, 95, 115), np.uint8), 0.75, 0)
 
+    def wait_new(self, n, timeout, giveup=lambda: False):
+        return True                                       # drawn when asked for: always new
+
     @staticmethod
     def _deproject(intr, x, y, d):
         return [(x - intr.ppx) / intr.fx * d, (y - intr.ppy) / intr.fy * d, d]

@@ -1,6 +1,7 @@
 """The whole cycle on the simulated machine."""
 import os
 import tempfile
+import threading
 import time
 import unittest
 from collections import Counter
@@ -84,6 +85,21 @@ class JobTest(unittest.TestCase):
         self.job.resume()
         self.job.join(20)
         self.assertEqual(self.counts(), {"EUR:2": 1})
+
+    def test_waits_for_new_pictures_after_a_move(self):
+        from moneysort.hardware.camera import Camera
+        cam = Camera.__new__(Camera)
+        cam.count = 7
+        self.assertFalse(cam.wait_new(2, 0.05))
+        threading.Timer(0.05, lambda: setattr(cam, "count", 9)).start()
+        self.assertTrue(cam.wait_new(2, 5))
+        self.make(("EUR:2",))
+        self.job.cam.wait_new = lambda *a: False           # a camera that has frozen: never act on its old picture
+        self.job.start()
+        self.until(lambda: self.job.waiting or not self.job.running)
+        self.assertIn("no picture", self.job.message)
+        self.assertEqual(self.tally.rows(), [])
+        self.finish()
 
     def test_no_credit_pauses(self):
         self.make(("EUR:2",))

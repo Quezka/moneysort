@@ -154,6 +154,8 @@ class Machine:
             self.arm.move_to(q, self.set["pps"])
 
     def _do_go_look(self):
+        self._free()
+        self._homed()
         x, z = self.set["look_mm"]
         self._background("moving", lambda: self._go(Point(x, 0.0, z)))
 
@@ -163,7 +165,9 @@ class Machine:
         return b
 
     def _do_go_bin(self, bin):
+        self._free()
         p = self.job._bin_spot(self._bin(bin))
+        self._homed()
         self._background("moving", lambda: self._go(p))
 
     def _do_save_bin(self, bin):

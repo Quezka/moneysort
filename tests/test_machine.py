@@ -1,6 +1,8 @@
 """The machine process on the simulated rig, driven by commands as the screen would."""
 import multiprocessing as mp
 import os
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -15,6 +17,42 @@ try:
     from moneysort.tally import Tally
 except ImportError:
     sim = None
+
+
+# The real arm controller and camera class on pretend pins, in a process of its own (it replaces lgpio).
+REAL = """
+import os, sys, tempfile
+from unittest import mock
+g = mock.MagicMock(TX_PWM=0, SET_PULL_UP=32)
+g.gpiochip_open.return_value = 1
+g.gpio_read.return_value = 0
+g.tx_busy.return_value = 0
+g.tx_room.return_value = 60000
+g.tx_pulse.return_value = 1
+sys.modules["lgpio"] = g
+from moneysort import machine
+from moneysort.settings import Settings
+from moneysort.sim import SimRecogniser
+from moneysort.tally import Tally
+d = tempfile.mkdtemp()
+s = Settings(d + "/s")
+m = machine.Machine(machine.real_rig(s), s, Tally(d + "/t"), SimRecogniser())
+st = m.state()
+assert not st["homed"] and not st["pump"] and not g.tx_pulse.called, st
+def do(name, **kw):
+    m.do({"do": name, **kw})
+    return m.state()
+assert "first" in do("go_look")["notice"]["text"]
+st = do("stop")
+assert st["estopped"], st
+st = do("enable")
+assert not st["estopped"] and not st["notice"]["bad"], st
+st = do("jog", base=1)
+assert not st["notice"]["bad"], st["notice"]
+do("stop")
+print("fine", flush=True)
+os._exit(0)
+"""
 
 
 @unittest.skipIf(sim is None, "OpenCV not installed")
@@ -47,6 +85,11 @@ class MachineTest(unittest.TestCase):
         self.make(homed=False)
         time.sleep(0.2)
         self.assertEqual((self.rig.arm.moves, self.m.state()["running"]), ([], False))
+
+    def test_the_real_controller_fits(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(mod.__file__)))
+        r = subprocess.run([sys.executable, "-c", REAL], cwd=root, capture_output=True, text=True, timeout=40)
+        self.assertIn("fine", r.stdout, r.stderr[-1500:])
 
     def test_stop_during_a_job(self):
         self.make(speed=0.3)

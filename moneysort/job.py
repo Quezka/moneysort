@@ -209,6 +209,12 @@ class SortJob:
         self._check()                              # a stopped move returns normally: never go on from it
         if settle:
             self._sleep(self.set["settle_s"])
+            self._new_picture(2)                   # the first may have been taken, or be half exposed, during the move
+
+    def _new_picture(self, n=1):
+        if not self.cam.wait_new(n, 5.0, self._stop.is_set):
+            self._check()
+            raise Trouble("no picture from the camera")
 
     def _high_pose(self):
         """Where the arm turns: as high as it can be with 45 mm of room every way, pointing forward."""
@@ -342,7 +348,7 @@ class SortJob:
             m = f and measure(f[0], coin["px"], coin["py"], coin["r"])
             if m:
                 shots.append((m, f))
-            self._sleep(0.05 if self.set["settle_s"] else 0)
+            self._new_picture()
         if not shots:
             raise Skip("no clear edge around the coin")
         shots.sort(key=lambda s: s[0].spread)

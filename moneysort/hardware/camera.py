@@ -49,6 +49,7 @@ class Camera:
         self.desc = None
         self._lock = threading.Lock()
         self._color = None
+        self.count = 0                  # pictures taken so far
         self._depth = None
         self._intr = None
         self._depth_scale = 1.0
@@ -149,6 +150,7 @@ class Camera:
                 intr = depth.profile.as_video_stream_profile().intrinsics
                 with self._lock:
                     self._color, self._depth, self._intr = img, dep, intr
+                    self.count += 1
                 fails = 0
             except RuntimeError:
                 fails += 1
@@ -205,6 +207,15 @@ class Camera:
     @staticmethod
     def _deproject(intr, x, y, d):
         return rs.rs2_deproject_pixel_to_point(intr, [x, y], d)
+
+    def wait_new(self, n, timeout, giveup=lambda: False):
+        """Wait for `n` more pictures (at 6 a second on USB 2 the latest one can be from before a move)."""
+        want, end = self.count + n, time.monotonic() + timeout
+        while self.count < want:
+            if giveup() or time.monotonic() > end:
+                return False
+            time.sleep(0.01)
+        return True
 
     def frame(self):
         """(BGR picture, focal length in px) for measuring a coin, or None if there is no picture."""
