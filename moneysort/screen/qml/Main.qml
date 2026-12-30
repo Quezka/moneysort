@@ -60,7 +60,7 @@ Rectangle {
                 }
             }
             Repeater {                          // on the other pages: where the nozzle is
-                model: root.v.page !== "count" && root.v.page !== "test" && root.v.hint === "" ? root.v.tip.length : 0
+                model: ["count", "test", "teach", "camera"].indexOf(root.v.page) < 0 && root.v.hint === "" ? root.v.tip.length : 0
                 Item {
                     required property int index
                     readonly property var row: root.v.tip[index] || ({ name: "", value: "" })
@@ -81,6 +81,7 @@ Rectangle {
                     Rectangle { visible: parent.index < 4; y: Look.p(39); width: parent.width; height: Math.max(1, Look.p(2)); color: Look.key }
                 }
             }
+            CameraNotes { width: parent.width; visible: root.v.page === "camera" && root.v.hint === "" }
             Label {
                 objectName: "note"
                 visible: root.v.page !== "count" && text !== ""
@@ -99,6 +100,8 @@ Rectangle {
                 DropPanel { anchors.fill: parent; visible: root.v.page === "drop"; objectName: "page-drop" }
                 CalibratePanel { anchors.fill: parent; visible: root.v.page === "calibrate"; objectName: "page-calibrate" }
                 TestPanel { anchors.fill: parent; visible: root.v.page === "test"; objectName: "page-test" }
+                TeachPanel { anchors.fill: parent; visible: root.v.page === "teach"; objectName: "page-teach" }
+                CameraPanel { anchors.fill: parent; visible: root.v.page === "camera"; objectName: "page-camera" }
             }
             SystemPage { anchors.fill: parent; visible: root.v.page === "system"; column: root.column; objectName: "page-system" }
             RatesPage { anchors.fill: parent; visible: root.v.page === "rates"; column: root.column; objectName: "page-rates" }
@@ -107,7 +110,7 @@ Rectangle {
             MenuPanel {
                 objectName: "menu"
                 anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
-                width: root.wide ? root.column : side.width
+                width: side.width
                 visible: root.v.menu
             }
         }

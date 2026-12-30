@@ -15,6 +15,7 @@ class Link:
         self._retry_at = 0.0
         self.state, self.picture, self.lost = None, None, 0
         self.photo = None               # (number of the coin test, its photo)
+        self.crop = None                # (number of the learning photo, its close-up)
         self._start()
 
     def _start(self):
@@ -44,10 +45,11 @@ class Link:
                 self.state = msg.get("state", self.state)
                 self.picture = msg.get("picture", self.picture)
                 self.photo = msg.get("photo", self.photo)
+                self.crop = msg.get("crop", self.crop)
                 new = True
         except (EOFError, OSError):
             self._conn.close()
-            self._conn = self.state = self.picture = self.photo = None
+            self._conn = self.state = self.picture = self.photo = self.crop = None
             self.lost += 1
             self._retry_at = time.monotonic() + RETRY_S
             return True

@@ -11,6 +11,12 @@ Item {
     property int redOf: 0                       // the test whose red picture was asked for: a new one starts plain
     readonly property bool red: r.relief && redOf === r.photo
     Heading { text: v.title }
+    Label {
+        objectName: "source"
+        anchors { right: parent.right; rightMargin: Look.margin }
+        y: Look.p(20); height: Look.p(48)
+        visible: text !== ""; text: r.source; font.bold: true
+    }
     Rectangle {
         x: Look.margin; y: Look.p(80); width: panel.photo; height: width
         visible: r.shown

@@ -70,6 +70,8 @@ class Trial(CoinJob):
             "known": who is not None, "label": who and who.label, "currency": who and who.currency,
             "amount": who and format(who.amount, "f"), "country": who and who.country, "in_use": who and who.in_use,
             "confidence": who and round(who.confidence, 3), "error": error,
+            "source": verdict and ("samples" if verdict.local else "online"), "score": verdict and verdict.score,
+            "token": verdict.token if verdict else "",
             "asked": ask, "guess": guess and guess.label, "why": verdict and verdict.why, "answers": [self._plain(a) for a in verdict.answers] if verdict else [],
             "sharp": no is None, "not_sharp": no and no.why,
             "rejected": no and no.picture is not None and {
@@ -117,6 +119,11 @@ class Trial(CoinJob):
             self.log_to.add("test_photo", px=r["px"], mm=r["mm"], sharp=r["sharpness"])
         elif r["error"]:
             self.log_to.add("test_unanswered", why=r["error"], **v)
+        elif r["source"] == "samples" and r["token"]:
+            self.log_to.add("test_token", what=r["token"], score=round(r["score"] * 100), px=r["px"], mm=r["mm"])
+        elif r["source"] == "samples" and r["known"]:
+            self.log_to.add("test_local", currency=r["currency"], value=r["amount"], score=round(r["score"] * 100),
+                            px=r["px"], mm=r["mm"])
         elif r["known"]:
             self.log_to.add("test_recognised", currency=r["currency"], value=r["amount"],
                             confidence=round(r["confidence"] * 100), **v)

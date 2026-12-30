@@ -8,18 +8,23 @@ import time
 
 from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QFont, QGuiApplication, QImage
-from PySide6.QtQuick import QQuickImageProvider, QQuickView
+from PySide6.QtQuick import QQuickView
 
+from moneysort.screen.camera_page import sensor_view
 from moneysort.screen.host import Host
+from moneysort.screen.pictures import Pictures
 from moneysort.screen.journal import Journal
+from moneysort.screen.teach_page import TeachPage
 from moneysort.screen.text import advice, coin, coin_words, date, event, moment, number, t
 
 QML = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qml", "Main.qml")
-PAGES = {"count": "Counting", "move": "Move", "drop": "Drop place", "calibrate": "Calibrate", "test": "Test a coin", "rates": "Exchange rates",
+PAGES = {"count": "Counting", "move": "Move", "drop": "Drop place", "calibrate": "Calibrate", "test": "Test a coin", "teach": "Teach a coin", "camera": "Camera", "rates": "Exchange rates",
          "system": "System", "log": "Event log"}
 ASK = {     # what is asked before: (question, what follows, the button, command, arguments)
     "new_count": ("Start a new count?", "All counts go back to zero.", "New count", "new_count", {}),
     "reboot": ("Restart the machine?", "It takes about a minute.", "Restart", "system", {"what": "reboot"}),
+    "camera_reset": ("Restore the camera settings?", "All camera settings go back to how they were at first.",
+                     "Restore", "camera", {"what": "reset"}),
     "poweroff": ("Switch the machine off?", "To switch it on again, unplug it and plug it in.", "Power off", "system",
                  {"what": "poweroff"}),
 }
@@ -40,6 +45,8 @@ WORDS = {   # the fixed texts of the pages, by the name QML uses
     "test": "Test", "testAgain": "Test again", "approach": "Go closer", "back": "Back",
     "photoOnly": "Photo only", "tapRelief": "Tap: relief", "tapPhoto": "Tap: photo",
     "fine": "Fine", "fast": "Fast",
+    "shoot": "Take the photo", "undo": "Undo last photo", "otherCoin": "Other coin", "keepAnyway": "Keep it anyway",
+    "discard": "Throw it away",
     "currency": "Currency", "inEuro": "In euro", "noForeign": "No foreign coins yet", "missing": "no rate",
     "daily": "Download every day", "yes": "On", "no": "Off", "oneEuro": "One euro is", "save": "Save",
     "home": "Home the arm", "goLook": "Go above the pile", "pumpTest": "Test the pump", "newCount": "New count",
@@ -59,19 +66,6 @@ def cap(text):
 SAID_MAX = 50           # letters of an answer on one line of the coin test
 
 
-class Pictures(QQuickImageProvider):
-    """Hands the latest camera picture to QML."""
-
-    def __init__(self):
-        super().__init__(QQuickImageProvider.ImageType.Image)
-        self.image = QImage()
-
-    def requestImage(self, _id, size, _wanted):
-        size.setWidth(self.image.width())
-        size.setHeight(self.image.height())
-        return self.image
-
-
 class Screen(QObject):
     changed = Signal()
     pictured = Signal()
@@ -86,6 +80,7 @@ class Screen(QObject):
         self.pictures, self._pic_n, self._pic, self._eye = Pictures(), 0, None, False
         self.photos, self._photo, self._read = Pictures(), None, None       # the coin test: photo, and result put away
         self.reliefs = Pictures()                                           # and the photo with its edges in red
+        self.teach = TeachPage()                                            # what has been chosen on Teach a coin
         self._ask, self._next, self._next_at = None, None, 0.0
         self.speed = "fine"                 # of moving by hand; chosen anew at every start
         self._lost, self._notice_n, self._note, self._fault, self._last_fault = 0, None, None, None, ""
@@ -153,8 +148,20 @@ class Screen(QObject):
     def send(self, do, args=None):
         self.link.send(do, **(args or {}))
 
+    @Slot(str, str)
+    def learn(self, what, arg):
+        """A finger on the page Teach a coin."""
+        done = self.teach.press(what, arg, self.s and self.s["teach"])
+        if done and done[0] == "ask":
+            self._ask = done[1]
+        elif done:
+            self.link.send(done[0], **done[1])
+        self.refresh()
+
     @Slot(str)
     def open(self, page):
+        if page == "teach":
+            self.teach.reset(self.s and self.s["teach"])
         self.released.emit()
         self.page, self.menu, self._ask = page, False, None
         self.journal.show(page == "log")
@@ -248,22 +255,29 @@ class Screen(QObject):
         ready = bool(idle and s["camera"]["ok"])
         arm = bool(s and s["homed"] and not s["estopped"])
         out = {"can": ready, "canApproach": ready and arm, "shown": r is not None, "photo": 0, "relief": False, "answer": "", "long": False,
-               "light": "", "why": "", "said": "", "blurred": "", "rows": [],
+               "source": "", "light": "", "why": "", "said": "", "blurred": "", "rows": [],
                "approachNote": tr("Go closer moves the arm!" if arm else "To go closer, home the arm first")}
         if r is None:
             return out
         if photo and photo[0] == r["n"]:
             out["photo"], out["relief"] = r["n"], not self.reliefs.image.isNull()
         out["light"], out["long"] = tr(LIGHT.get(r["light"], "")), bool(r["error"])
+        samples, token = r.get("source") == "samples", r.get("token")
+        if r["asked"] and not r["error"] and r.get("source"):
+            out["source"] = tr("Known from the samples" if samples and (r["known"] or r["guess"] or token) else
+                               "Samples only" if samples else "DeepSeek")
+        out["long"] = out["long"] or bool(token)
         out["answer"] = (tr("Photo only") if not r["asked"] else tr(r["error"]) if r["error"] else
+                         f"{tr('Not a coin')}: {coin(token, self.lang)}" if token else
                          coin_words(r["label"], self.lang) if r["known"] else
                          f"{tr('Not counted')}: {coin(r['guess'], self.lang)}" if r["guess"] else tr("Not recognised coin"))
-        out["why"], out["said"] = tr(r["why"] or ""), "\n".join(self._said(a, tr) for a in r["answers"])
+        out["why"], out["said"] = "" if token else tr(r["why"] or ""), "\n".join(self._said(a, tr) for a in r["answers"])
         if r["not_sharp"]:
             why = tr(r["not_sharp"])
             out["blurred"] = f"{tr('Photo not sharp')}: {why[0].lower()}{why[1:]}"
         w, h = r["picture"]
         out["rows"] = [{"name": tr(n), "value": v} for n, v in (
+            ("Score", number(f"{r['score']:.2f}", self.lang)) if r["asked"] and samples and r["score"] is not None else
             ("Certainty", f"{round(r['confidence'] * 100)}%" if r["known"] else "–") if r["asked"] else
             ("Sharpness", number(r["sharpness"], self.lang)),
             ("Diameter", f"{number(r['mm'], self.lang)} mm" if r["mm"] else tr("not measured")),
@@ -305,6 +319,8 @@ class Screen(QObject):
             return "Working", s["phase"], ("Pause", "pause", {})
         if s["task"] == "testing":
             return "Working", s["test"]["phase"], None
+        if s["task"] == "teaching":
+            return "Working", s["teach"]["phase"], None
         if s["task"]:
             return "Moving", s["task"], None
         if not s["homed"]:
@@ -371,7 +387,7 @@ class Screen(QObject):
             "act": tr(step[0]) if step else tr("Wait"), "canAct": step is not None,
             "calm": step is None or step[0] == "Pause",            # nothing is expected from the person
             "banner": {"title": cap(tr(banner[0])), "text": tr(banner[1]), "bad": banner[2]} if banner else None,
-            "ask": {"question": tr(self._ask[0]), "text": tr(self._ask[1]), "yes": tr(self._ask[2])} if self._ask else None,
+            "ask": {"question": tr(self._ask[0]), "text": self._ask_text(tr), "yes": tr(self._ask[2])} if self._ask else None,
             "started": s is not None, "idle": idle, "free": free, "homed": bool(s and s["homed"]),
             "ring": [float(v) for v in s["target"]] if s and s["target"] else None,
             "coin": self._coin_name(s, tr),
@@ -381,11 +397,19 @@ class Screen(QObject):
             "hint": self._hint(s, idle, tr),
             "tip": [{"name": f"{tr('Nozzle')} {n}", "value": f"{number(v, self.lang)} mm"} for n, v in zip("XYZ", s["tip"])]
             if s else [],
-            "pi": self._pi(tr), "test": self._test(s, idle, tr), **self._money(s, tr), **self._service(s, tr),
+            "sensor": sensor_view(s, idle, tr, self.lang), "pi": self._pi(tr), "test": self._test(s, idle, tr),
+            "teach": self.teach.view(s and s["teach"], getattr(self.link, "crop", None), idle,
+                                     bool(s and s["camera"]["ok"]), tr, self.lang), **self._money(s, tr), **self._service(s, tr),
         }
         if view != self._view:
             self._view = view
             self.changed.emit()
+
+    def _ask_text(self, tr):
+        text = self._ask[1]
+        if isinstance(text, tuple):         # (coin, photos) of the page Teach a coin
+            return tr("{0}: {1} photos").format(coin(text[0], self.lang), text[1])
+        return tr(text)
 
     def _alarms(self, alarms, tr):
         """The first few, for the top of the log page."""
@@ -406,11 +430,15 @@ class Screen(QObject):
         return tr("Not recognised coin") if s["current"] == "?" else coin(s["current"], self.lang)
 
     def _hint(self, s, idle, tr):
-        """Why the buttons of a service page do nothing now, or nothing."""
+        """Why the buttons of a service page do nothing now, or what to do, or nothing."""
         if s is None:
             return ""
+        if self.page == "camera":
+            return "" if idle else tr("Locked while the machine works")      # works with the motors off
         if self.page == "test" and (idle or s["task"] in ("testing", "approaching")):
             return ""                       # that page has its own words
+        if self.page == "teach" and (idle or s["task"] == "teaching"):
+            return tr("Put ONE coin in the middle of the picture.") if self.teach.step == "photo" else ""
         if not idle:
             return tr("Locked while the machine works")
         if s["estopped"]:
@@ -495,6 +523,7 @@ class Window(QQuickView):
         self.engine().addImageProvider("camera", self.ui.pictures)
         self.engine().addImageProvider("coin", self.ui.photos)
         self.engine().addImageProvider("relief", self.ui.reliefs)
+        self.engine().addImageProvider("sample", self.ui.teach.crops)
         self.rootContext().setContextProperty("ui", self.ui)
         self.rootContext().setContextProperty("journal", self.ui.journal)
         self.activeChanged.connect(lambda: None if self.isActive() else self.ui.released.emit())

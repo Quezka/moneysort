@@ -128,12 +128,48 @@ class SimArm:
         pass
 
 
+class SimSensor:
+    """The colour sensor of a D435: its ranges, and it only remembers what is written."""
+    RANGES = {"enable_auto_exposure": (0, 1, 1, 1), "enable_auto_white_balance": (0, 1, 1, 1),
+              "exposure": (1, 10000, 1, 156), "gain": (0, 128, 1, 64), "white_balance": (2800, 6500, 10, 4600),
+              "sharpness": (0, 100, 1, 50), "contrast": (0, 100, 1, 50), "brightness": (-64, 64, 1, 0),
+              "saturation": (0, 100, 1, 64), "gamma": (100, 500, 1, 300), "backlight_compensation": (0, 1, 1, 0),
+              "power_line_frequency": (0, 3, 1, 3)}
+    AUTO = {"exposure": 156, "gain": 64, "white_balance": 4600}     # what the pretend automatic mode chooses
+
+    def __init__(self):
+        self.values = {n: r[3] for n, r in self.RANGES.items()}
+
+    def supports(self, name):
+        return name in self.RANGES
+
+    def range(self, name):
+        return self.RANGES[name]
+
+    def get(self, name):
+        return self.values[name]
+
+    def set(self, name, value):
+        self.values[name] = value
+
+    def show(self, img):
+        """The picture as these settings would take it."""
+        v, a = self.values, self.AUTO
+        light = 1.0 if v["enable_auto_exposure"] else v["exposure"] * max(v["gain"], 1) / (a["exposure"] * a["gain"])
+        warm = 0.0 if v["enable_auto_white_balance"] else (v["white_balance"] - a["white_balance"]) / 8000
+        if light == 1.0 and not warm and not v["brightness"]:
+            return img
+        scale = np.array([light * (1 - warm), light, light * (1 + warm)], np.float32)        # blue, green, red
+        return (img * scale + v["brightness"]).clip(0, 255).astype(np.uint8)
+
+
 class SimCamera(Camera):
     def __init__(self, arm, coins):
         super().__init__()
         self._run = False
         self.ok, self.error, self.desc = True, None, "simulated"
         self.arm, self.coins = arm, coins
+        self.fps, self.sensor, self._tuning = 6, SimSensor(), threading.Lock()
         self._depth_scale = 0.001
         self._table = np.random.default_rng(7).integers(60, 190, (SY // 12, SX // 12), np.uint8)
         g = cv2.resize(self._table, (SX, SY), interpolation=cv2.INTER_CUBIC)
@@ -171,7 +207,16 @@ class SimCamera(Camera):
             circ(c.r - 0.7, col)
             circ(c.r * .72, tuple(v * .8 for v in col), 2)
             cv2.circle(z, (o[0] // 16, o[1] // 16), round(c.r * k), c.z, -1)
+        self.tune()
+        img = self.sensor.show(img)
         return img, (lens - z).clip(0, 65535).astype(np.uint16)
+
+    def tune(self):
+        """There is no camera thread here: what is waiting is written before a picture."""
+        with self._tuning:
+            if self.controls.due():
+                self.controls.seen(SimSensor.AUTO)
+                self.controls.apply(self.sensor)
 
     def _render(self):
         img, depth = self._draw(FX, W, H)

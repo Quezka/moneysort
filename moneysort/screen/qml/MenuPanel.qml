@@ -4,7 +4,8 @@ import "."
 Rectangle {
     id: menu
     color: Look.ground
-    readonly property int row: Math.floor((height - Look.p(48) - (ui.view.pages.length - 1) * Look.gap) / ui.view.pages.length)
+    readonly property int rows: Math.ceil(ui.view.pages.length / 2)     // two columns, the first one filled first
+    readonly property int row: Math.floor((height - Look.p(24) - (rows - 1) * Look.gap) / rows)
     MultiPointTouchArea { anchors.fill: parent }        // a finger between two buttons touches nothing behind them
     Repeater {
         model: ui.view.pages
@@ -12,9 +13,9 @@ Rectangle {
             required property var modelData
             required property int index
             objectName: "menu-" + modelData.id
-            x: Look.margin
-            y: Look.p(24) + index * (menu.row + Look.gap)
-            width: menu.width - 2 * Look.margin
+            x: Look.margin + Math.floor(index / menu.rows) * (width + Look.gap)
+            y: Look.p(12) + (index % menu.rows) * (menu.row + Look.gap)
+            width: Math.floor((menu.width - 2 * Look.margin - Look.gap) / 2)
             height: menu.row
             size: Look.f(30)
             text: modelData.name

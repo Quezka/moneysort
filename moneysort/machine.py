@@ -13,14 +13,17 @@ import threading
 import time
 from types import SimpleNamespace
 
+from moneysort.camera_settings import CameraSettings
 from moneysort.domain import kinematics
 from moneysort.domain.kinematics import JointAngles, Point
 from moneysort.events import Events
 from moneysort.job import CoinJob, Stopped
+from moneysort.library import Library
 from moneysort.rates import Rates
 from moneysort.recognise import DeepSeek
 from moneysort.settings import DATA, ROOT, Settings
 from moneysort.tally import Tally
+from moneysort.teach import Teacher
 from moneysort.trial import Trial
 from moneysort.watch import ArmLog, PiWatch, Watch
 
@@ -56,18 +59,22 @@ class Machine:
         if not events:
             self.events.begin(version())
         self.rates.events = self.events
-        self.set.changed = lambda key, old, new: self.events.add("setting", name=key, old=old, new=new)
+        self.set.changed = lambda key, old, new: key == "camera" or self.events.add("setting", name=key, old=old, new=new)
         self.watch, self._arm_log = Watch(self.events), ArmLog(self.events)
         self._closing = threading.Event()
         self.recogniser = recogniser or DeepSeek(edges=lambda: self.set["red_edges"])
         self.job = CoinJob(rig, self.set, self.tally, self.recogniser, photos, self.events)
         self.trial = Trial(rig.camera, self.set, self.recogniser, os.path.join(folder, "tests"), self.events,
                            self._nozzle_height)
+        self.library = Library(os.path.join(folder, "samples"))        # the user's own coins: counting and testing
+        self.job.library = self.trial.library = self.library
+        self.teacher = Teacher(rig.camera, self.set, self.library, self.events)
         self._system = system or (lambda what: subprocess.Popen(["sudo", "-n", "systemctl", what]))
         self._task, self._task_name = None, None
         self._seen = None                       # the coin observed in calibration step 1
         self._notice = {"n": 0, "text": "", "bad": False}
         self._lock = threading.Lock()
+        self.sensor = CameraSettings(rig.camera, self.set, self.events, self.tell)
 
     # --- commands -----------------------------------------------------------
     def do(self, cmd):
@@ -135,6 +142,7 @@ class Machine:
         self.arm.disable()                              # first, and on its own
         self.job.stop()
         self.trial.stop()
+        self.teacher.stop()
         if self.rig.gripper:
             self.rig.gripper.release()
         self._seen = None
@@ -290,11 +298,20 @@ class Machine:
         self.trial.ready()                              # the last answer was about another view
         self._background("approaching", self.job.approach, "close to the coin: now press Test")
 
+    def _do_teach(self, what, **args):
+        """The page Teach a coin (teach.py). Moves nothing, sends nothing."""
+        self.teacher.command(self, what, **args)
+
     def _do_pump(self, on):
         self._free()
         if self.rig.gripper is None:
             raise Refusal("no pump fitted")
         self.rig.gripper.grip(3.0) if on else self.rig.gripper.release()    # releases by itself after 3 s
+
+    def _do_camera(self, **change):
+        """The camera page (camera_settings.py). Works with the motors off; not while counting."""
+        self._free()
+        self.sensor.command(**change)
 
     def _do_new_count(self):
         """Count from zero, for when the counted coins have been taken away."""
@@ -348,11 +365,12 @@ class Machine:
             "camera": {"ok": self.rig.camera.ok, "error": self.rig.camera.error, "desc": self.rig.camera.desc},
             "pump": self.rig.gripper is not None,
             "calibrated": self.set["tool_offset_mm"] is not None and self.set["touch_margin_mm"] is not None,
-            "coin_seen": self._seen is not None, "test": self.trial.state(),
+            "coin_seen": self._seen is not None, "test": self.trial.state(), "teach": self.teacher.state(),
             "rows": self.tally.rows(), "unknown": self.tally.unknown, "totals": self.tally.totals(),
             "euro": self.rates.euro(*self.tally.exchangeable()), "rates_download": self.set["rates_download"],
             "drop_taught": self.set["drop_mm"] is not None,
             "language": self.set["language"], "notice": notice, "events": self.events.state(),
+            "sensor": self.sensor.state(),
         }
 
     def watch_rates(self):
@@ -369,9 +387,11 @@ class Machine:
         self._closing.set()
         self.job.stop()
         self.trial.stop()
+        self.teacher.stop()
         self.job.join(30)
         if self._task is not None:
             self._task.join(30)
+        self.sensor.save()
         self.rig.camera.close()
         if self.rig.gripper:
             self.rig.gripper.close()
@@ -386,7 +406,7 @@ def serve(conn, machine):
 
     def send():
         next_state = next_picture = 0.0
-        photo = None                                    # the last photo of a coin test that was sent
+        photo = crop = None                             # the last photos of a coin test and of teaching that were sent
         while not done.wait(0.02):
             now, msg = time.monotonic(), {}
             try:
@@ -394,6 +414,8 @@ def serve(conn, machine):
                     msg["state"], next_state = machine.state(), now + STATE_S
                     if machine.trial.photo is not photo:
                         msg["photo"] = photo = machine.trial.photo
+                    if machine.teacher.photo is not crop:
+                        msg["crop"] = crop = machine.teacher.photo
                 if now >= next_picture:
                     msg["picture"], next_picture = machine.rig.camera.jpeg(), now + PICTURE_S
             except Exception as e:
@@ -413,10 +435,13 @@ def serve(conn, machine):
             if conn.poll(0.1):
                 machine.do(conn.recv())
                 heard = time.monotonic()
+                machine.sensor.tick()
             elif time.monotonic() - heard > QUIET_S and machine.job.running and machine.job._go.is_set():
                 log.error("nothing from the screen: pausing")
                 machine.events.add("screen_silent")
                 machine.job.pause()
+            else:
+                machine.sensor.tick()
     except (EOFError, OSError):
         log.warning("the screen is gone: ending")
         machine.events.add("screen_closed")
@@ -478,4 +503,5 @@ def main(conn, simulated=False):
             raise
         machine.watch_rates()
         machine.watch_pi()
+    machine.library.warm()
     serve(conn, machine)

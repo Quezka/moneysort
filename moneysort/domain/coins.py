@@ -56,6 +56,9 @@ class Verdict(NamedTuple):
     why: str | None = None       # the rule that refused them
     cents: float | None = None   # what the questions cost, US cents
     guess: CoinId | None = None  # it may be this one, but it was not measured: to be shown, never counted
+    local: bool = False          # decided here, from the user's own samples: nothing was asked
+    score: float | None = None   # how alike the best sample is, if one was clear enough
+    token: str = ""              # the sample says it is not a coin, but this
 
 
 def judge(answers, mm=None, cents=None):

@@ -464,12 +464,12 @@ class TableTest(unittest.TestCase):
     def test_every_code_used_is_in_the_table_and_the_other_way_round(self):
         root, used = os.path.dirname(events.__file__), set()
         text = ""
-        for name in ("machine.py", "job.py", "trial.py", "rates.py", "watch.py", "events.py"):
+        for name in ("machine.py", "job.py", "trial.py", "teach.py", "rates.py", "watch.py", "events.py", "camera_settings.py"):
             with open(os.path.join(root, name)) as f:
                 text += f.read()
         for call in re.findall(r"(?:\.add|\.alarm|\.clear|_event)\(([^\n]*)", text):
             used |= set(re.findall(r'"([a-z]+(?:_[a-z]+)*)"', call.split("=")[0]))
-        used |= {f"{a}_{b}" for a in ("homing", "moving", "calibrating", "approaching", "testing") for b in ("start", "done", "stopped", "failed")}
+        used |= {f"{a}_{b}" for a in ("homing", "moving", "calibrating", "approaching", "testing", "teaching") for b in ("start", "done", "stopped", "failed")}
         used |= {c for c in EVENTS if c.startswith("op_")}
         self.assertEqual({c for c in used if c not in EVENTS and "_" in c}, set())
         self.assertEqual({c for c in EVENTS if c not in used}, set())

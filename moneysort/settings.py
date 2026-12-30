@@ -20,8 +20,10 @@ DEFAULTS = {
     "double_mm": 4.0,               # the pile sank this much (up to 3 times) under one coin: maybe two (0 = no check)
     "rates_download": True,         # exchange rates from the ECB and the Bank of Italy, once a day
     "red_edges": True,              # send the recogniser a second picture: the relief edges drawn in red
+    "ask_online": True,             # ask DeepSeek about a coin the user's own samples do not know
     "pump_fitted": False,
     "language": "it",
+    "camera": {},                   # manual camera settings chosen on the screen; empty = all automatic
 }
 
 

@@ -27,8 +27,9 @@ from typing import NamedTuple
 import cv2
 import numpy as np
 
+from moneysort import vision
 from moneysort.domain import centering, eye, kinematics
-from moneysort.domain.coins import judge
+from moneysort.domain.coins import Verdict, judge
 from moneysort.domain.kinematics import JointAngles, Point
 from moneysort.events import Silent
 from moneysort.measure import Measured, balance, crop_jpeg, locate, measure
@@ -41,6 +42,9 @@ MOUNT_MM = [51.0, 0.0]       # lens from nozzle as designed (docs/CAMERA_MOUNT.m
 CENTRED_PX = 12
 MIN_RESPONSE = 0.15          # below this the measured picture shift is not trusted
 GATE_PX = 45                 # a coin further than this from where it should be is another coin
+FOLLOW_TRIES = 4             # pictures looked at before a coin followed during a move counts as lost
+SAME_SIZE = (0.75, 1.33)     # the coin followed, seen again, over the size it should have
+DEPTH_AGREES = 0.03          # m: a distance read this far from the one the move predicts is not believed
 NEAR_M = 0.2                 # vision.py takes no depth nearer than this
 MIN_R_PX = 12                # a 16 mm coin seen from the starting height is only ~14 px in radius
 NEAR_R_PX = (36, 130)        # coins nearer than the depth can measure
@@ -89,6 +93,8 @@ class Shot(NamedTuple):
 
 
 class CoinJob:
+    library = None                                # the user's own samples (library.py), given by the machine
+
     def __init__(self, rig, settings, tally, recogniser, photos=None, events=None):
         self.rig, self.arm, self.cam, self.grip = rig, rig.arm, rig.camera, rig.gripper
         self.set, self.tally, self.recogniser = settings, tally, recogniser
@@ -405,17 +411,74 @@ class CoinJob:
 
     def _go_and_find(self, coin, target):
         """Move, then find the same coin again where the geometry says it must be."""
-        xy, before = self._place(coin), self._tip()
+        others, xy, before = self._others(coin), self._place(coin), self._tip()
+        places = [self._place({**o, "depth_m": coin["depth_m"]}) for o in others]
         self._move(target)
         now = self._tip()
         mid, fx = self._optics()
         depth = coin["depth_m"] * 1000 + now.z - before.z
-        expected = eye.to_pixel(xy, (now.x, now.y), mid, fx, depth, self._off, self._turn or 0.0)
-        found = centering.track(self._look(), expected, GATE_PX)
-        if found is None:
-            raise Skip("lost sight of the coin")
+
+        def seen_from_here(p):
+            return eye.to_pixel(p, (now.x, now.y), mid, fx, depth, self._off, self._turn or 0.0)
+
+        found = self._refind(seen_from_here(xy), coin["r"] * coin["depth_m"] * 1000 / depth, depth / 1000,
+                             [seen_from_here(p) for p in places])
         self.target = (found["px"], found["py"], found["r"])
         return found
+
+    def _in_view(self, low, high):
+        """Every coin in the whole picture with a radius about between the two, with or without a distance."""
+        found, _ = self.cam.detect(require_depth=False, min_r=max(5, int(low)), max_r=int(high) + 1, square=False)
+        return self._whole([c for c in found if not c.get("held")])     # held: where it was before, not where it is
+
+    def _others(self, coin):
+        """The coins beside this one, so that none of them is taken for it after the move."""
+        r = coin["r"]
+        return [c for c in self._in_view(min(MIN_R_PX, r), max(45, r * 1.5))
+                if math.hypot(c["px"] - coin["px"], c["py"] - coin["py"]) > r]
+
+    def _refind(self, expected, r, depth, others):
+        """The coin that should now be at `expected` with radius `r` px, `depth` m from the lens; else Skip.
+
+        Several pictures are looked at, as the stream is slow and late; after the first also for a coin of which less
+        of the rim shows. A coin nearer to where a neighbour should be is never taken. Nothing moves meanwhile.
+        """
+        gate = min(GATE_PX, max(16.0, 1.2 * r))
+
+        def off(c):
+            return math.hypot(c["px"] - expected[0], c["py"] - expected[1])
+
+        def ours(c):
+            return off(c) <= gate and SAME_SIZE[0] <= c["r"] / r <= SAME_SIZE[1] and all(
+                off(c) < math.hypot(c["px"] - o[0], c["py"] - o[1]) for o in others)
+
+        nearest = None
+        for attempt in range(FOLLOW_TRIES):
+            if attempt:
+                self._new_picture()
+            self._check()
+            seen = self._in_view(r * SAME_SIZE[0], r * SAME_SIZE[1])
+            found = [c for c in seen if ours(c)]
+            if not found and attempt:
+                found = [c for c in self._faint(expected, r) if ours(c)]
+            nearest = min(seen + ([nearest] if nearest else []), key=off, default=None)
+            if found:
+                c = min(found, key=off)
+                if not (c.get("depth_ok") and abs(c["depth_m"] - depth) <= DEPTH_AGREES):
+                    c = {**c, "depth_ok": True, "depth_m": depth}       # near or in glare the sensor reads nothing
+                return c
+        log.warning("lost the coin: expected at (%.0f, %.0f) r %.0f, %.0f mm, accepted up to %.0f px off; %s; %d "
+                    "neighbour(s); %d pictures", *expected, r, depth * 1000, gate,
+                    "nearest thing seen at (%.0f, %.0f) r %.0f, %.0f px off" %
+                    (nearest["px"], nearest["py"], nearest["r"], off(nearest)) if nearest else "nothing round seen",
+                    len(others), FOLLOW_TRIES)
+        raise Skip("lost sight of the coin")
+
+    def _faint(self, expected, r):
+        """Circles near the expected place with less proof asked than of a coin seen for the first time."""
+        f = self.cam.frame()
+        near = f and vision.find_near(f[0], expected[0], expected[1], r)
+        return [{"px": x, "py": y, "r": rad, "depth_ok": False, "depth_m": 0.0} for x, y, rad, *_ in near or []]
 
     def _learn(self, coin):
         """One move straight in or out shows how the camera is turned in its mount; done once."""
@@ -427,6 +490,7 @@ class CoinJob:
                 break
         else:
             raise Skip("no room to move")
+        others = self._others(coin)
         self.cam.mark_ref()
         self._move(q)
         s = self.cam.shift()
@@ -436,10 +500,10 @@ class CoinJob:
         if not s or s["response"] < MIN_RESPONSE or not 0.5 < k < 1.25:
             raise Skip("the picture did not follow the arm")
         self._turn = eye.turn_from_shift((s["dx"], s["dy"]), out)
-        found = centering.track(self._look(), (coin["px"] + s["dx"] / k, coin["py"] + s["dy"] / k), GATE_PX)
-        if found is None:
-            raise Skip("lost sight of the coin")
-        return found
+        def moved(c):
+            return c["px"] + s["dx"] / k, c["py"] + s["dy"] / k
+
+        return self._refind(moved(coin), coin["r"], coin["depth_m"], [moved(o) for o in others])
 
     def _centre(self, coin):
         """Bring the lens above the coin, as near as the arm's reach allows at this height."""
@@ -502,7 +566,10 @@ class CoinJob:
         if s is None:
             return NotSharp("no large picture")
         raw, *at = s
-        img, colours = balance(raw, *at, before, was)
+        if getattr(self.cam, "manual_white_balance", False):     # the operator's colours stay as they are
+            img, colours = raw, None
+        else:
+            img, colours = balance(raw, *at, before, was)
         found = locate(img, *at, before, was)
         if found.coin:
             return img, found.coin, colours
@@ -513,7 +580,15 @@ class CoinJob:
 
     # --- asking -------------------------------------------------------------
     def _ask(self, jpeg, mm, n=0):
-        """Ask the same twice at once -> Verdict. One answer alone is never enough: a question that failed is asked again."""
+        """The user's own samples first; else ask the same twice at once -> Verdict. One answer alone is never enough:
+        a question that failed is asked again."""
+        t0 = time.monotonic()
+        known = self.library and self.library.recognise(jpeg, mm)
+        if known is None and not self.set["ask_online"]:
+            known = Verdict(None, (), "not among the samples", local=True)
+        if known:
+            self._answered(known, n, mm, time.monotonic() - t0)
+            return known
         answers, todo, cents = [None, None], [0, 1], 0
         for i in range(RETRIES):
             t0, errors = time.monotonic(), []
@@ -543,6 +618,13 @@ class CoinJob:
 
     def _answered(self, verdict, n, mm, seconds):
         who = verdict.who
+        if verdict.local and (who or verdict.token):
+            v = {"coin": n, "score": round(verdict.score * 100), "seconds": round(seconds, 1)}
+            if who:
+                self.events.add("recognised_local", currency=who.currency, value=format(who.amount, "f"), **v)
+            else:
+                self.events.add("token_seen", what=verdict.token, **v)
+            return
         what = {"coin": n, "seconds": round(seconds, 1), "cents": verdict.cents, "mm": mm and round(mm, 1)}
         if not who:
             what.update(why=verdict.why, answers=[a.label if a else "?" for a in verdict.answers])

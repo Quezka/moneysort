@@ -33,7 +33,7 @@ except ImportError:
     QTest = None
 
 SIZES = ((1280, 800), (800, 480))
-PAGES = ("count", "move", "drop", "calibrate", "test", "rates", "system", "log")
+PAGES = ("count", "move", "drop", "calibrate", "test", "teach", "camera", "rates", "system", "log")
 WORK = {"running": True, "phase": "picking", "target": (320.0, 240.0, 30.0), "current": "USD 0.25"}
 HELP = {"running": True, "waiting": True, "message": "cannot pick this coin: the coin was not picked up"}
 
@@ -41,6 +41,7 @@ HELP = {"running": True, "waiting": True, "message": "cannot pick this coin: the
 class FakeLink:
     def __init__(self, state=None):
         self.state, self.picture, self.photo, self.lost, self.sent = state, None, None, 0, []
+        self.crop = None
 
     def send(self, do, **args):
         if do != "ping":
@@ -792,7 +793,7 @@ class ScreenTest(unittest.TestCase):
              "name": "reject_mm", "old": [-262.1, 262.2, 120.3], "new": [262.0, -262.0, 120.0], "joint": "shoulder", "changes": 123,
              "mode": "colour 640x480@6 (USB2)", "way": ["Out", "Left", "Down"], "what": "USD 0.25", "attempt": 3, "number": 160,
              "site": "ecb", "temp": 85, "free": 0.9, "ip": "192.168.178.123", "last": "2026-12-30T14:31:07.000+01:00", "lost": 1234,
-             "version": "ba4cda3", "px": 108, "mm": 25.7, "sharp": 25.1}
+             "version": "ba4cda3", "score": 45, "side": 2, "px": 108, "mm": 25.7, "sharp": 25.1}
         for size in SIZES:
             self.make(size)
             for code in events.EVENTS:
@@ -839,7 +840,13 @@ class ScreenTest(unittest.TestCase):
                                             "answers": [{"label": None, "metal": "bimetal, yellow centre", "read": "5"}, None]}), ("not sharp", {"not_sharp": "the edge is not clear", "light": "dark"}),
                              ("no key", {"known": False, "error": "no recognition key: save it in secrets/deepseek.key",
                                          "light": "dark"}),
-                             ("offline", {"known": False, "error": "recognition service not reachable (URLError)"})):
+                             ("offline", {"known": False, "error": "recognition service not reachable (URLError)"}),
+                             ("from samples", {"source": "samples", "score": 0.52, "token": "", "answers": []}),
+                             ("token", {"source": "samples", "score": 0.52, "token": "car wash with a long name", "known": False,
+                                        "answers": [], "why": "not a coin", "light": "dark", "not_sharp": "more than one coin there"}),
+                             ("samples only", {"source": "samples", "score": None, "token": "", "known": False, "answers": [],
+                                               "why": "not among the samples"}),
+                             ("refused online", {**REFUSED, "source": "online", "score": None, "token": ""})):
             yield f"test {name}", {"test": tested(**change)}, "test"
         yield "test locked", {"test": tested(), "homed": False}, "test"
         for task in ("testing", "approaching"):
@@ -1015,6 +1022,150 @@ class ScreenTest(unittest.TestCase):
             self.update(test=tested(**NOT_MEASURED))
             self.assertLessEqual(self.box(self.find("light"))[3], self.box(self.find("stop"))[1] + 1, size)
 
+    def test_the_coin_test_says_where_the_answer_came_from(self):
+        self.make()
+        self.ui.open("test")
+        self.update(test=tested(source="samples", score=0.524, token="", answers=[]))
+        rows = [i.property("text") for i in self.items() if i.objectName() == "testRow"]
+        self.assertEqual((self.shown("source"), rows[0], self.shown("answer")), ("Riconosciuta dai campioni", "0,52", "5 centesimi di euro"))
+        self.assertIsNone(self.find("said"))
+        self.update(test=tested(n=2, source="online", score=None, token=""))
+        self.assertEqual(self.shown("source"), "DeepSeek")
+        self.update(test=tested(n=3, source="samples", score=0.4, token="token 2", known=False, answers=[], why="not a coin"))
+        self.assertEqual(self.shown("answer"), "Non è una moneta: gettone 2")
+
+    # --- teach a coin ---------------------------------------------------------
+    def teach(self, **change):
+        self.update(teach={**self.link.state["teach"], **change})
+
+    def learn(self, *names):
+        for name in names:
+            self.tap(self.find("teach-" + name))
+
+    def answered(self, n=1, label=("EUR", "2", True), side="1", why=(), other=None, waiting=False, kept=True, **change):
+        self.link.crop = (n, self.real.rig.camera.jpeg())
+        self.teach(result={"n": n, "label": list(label), "side": side, "why": list(why), "other": other,
+                           "waiting": waiting, "kept": kept}, **change)
+
+    @staticmethod
+    def learnt(currency, value, in_use=True, title=None, **sides):
+        return {"currency": currency, "value": value, "in_use": in_use, "title": title or f"{currency} {value}",
+                "sides": {k[1:]: v for k, v in sides.items()}}
+
+    def test_choosing_a_coin_and_taking_its_photos(self):
+        self.make()
+        self.teach(coins=[])
+        self.ui.open("teach")
+        self.spin()
+        self.learn("currency-EUR", "value-0.20")
+        self.assertIn("0,20", self.ui.view["teach"]["title"])
+        self.assertEqual((self.shown("teachCount"), self.shown("note")),
+                         ("Foto di questo lato: 0 di 6", "Metti UNA moneta al centro dell'immagine."))
+        self.learn("side-2")
+        self.tap(self.find("shoot"))
+        coin_ = {"currency": "EUR", "value": "0.20", "in_use": True, "side": "2"}
+        self.assertEqual(self.link.sent, [("teach", {"what": "photo", **coin_})])
+        self.answered(label=("EUR", "0.2", True), side="2", coins=[self.learnt("EUR", "0.2", s2=1)],
+                      undo=[["EUR", "0.2", True, "2"]])
+        self.assertEqual((self.shown("teachCount"), self.shown("teachAdvice"), self.shown("teachProblem")),
+                         ("Foto di questo lato: 1 di 6", "Gira la moneta di un sesto.", None))
+        self.assertIsNotNone(self.find("samplePhoto"))
+
+    def test_a_doubtful_photo_is_decided_by_the_operator(self):
+        self.make()
+        self.teach(coins=[])
+        self.ui.open("teach")
+        self.spin()
+        self.learn("currency-EUR", "value-2")
+        self.answered(why=["the photo is not sharp"], other="EUR 1", waiting=True, kept=False)
+        self.assertEqual(self.shown("teachProblem"), "Attenzione: la foto non è nitida; la conosco già come EUR 1")
+        self.assertIsNone(self.shown("teachAdvice"))
+        self.tap(self.find("keep"))
+        self.tap(self.find("discard"))
+        self.assertEqual(self.link.sent, [("teach", {"what": "keep"}), ("teach", {"what": "discard"})])
+        self.answered(n=2, why=["diameter not measured: raise the arm"], kept=False)
+        self.assertEqual(self.shown("teachProblem"), "Foto non tenuta: diametro non misurato: alza il braccio")
+        self.assertIsNone(self.find("keep"))
+        self.learn("side-2")                                    # the answer was about side 1
+        self.assertEqual((self.shown("teachProblem"), self.find("samplePhoto")), (None, None))
+
+    def test_another_coin_and_a_token_without_a_keyboard(self):
+        self.make()
+        self.teach(coins=[self.learnt("TOKEN", "1", False, "token 1", s1=1)])
+        self.ui.open("teach")
+        self.spin()
+        self.learn("another", "letter-I", "letter-T", "letter-L", "codeDone", "digit-5", "digit-0", "digit-0")
+        self.assertEqual(self.shown("teachTyped"), "500")
+        self.learn("amountDone")
+        self.assertEqual(self.ui.view["teach"]["title"], "ITL 500, fuori corso")
+        self.tap(self.find("shoot"))
+        self.assertEqual(self.link.sent[-1][1], {"what": "photo", "currency": "ITL", "value": "500", "in_use": False, "side": "1"})
+        self.tap(self.find("otherCoin"))
+        self.learn("another", "token")
+        self.assertEqual(self.ui.view["teach"]["title"], "gettone 2")
+
+    def test_learnt_coins_and_deleting_one(self):
+        self.make()
+        self.teach(coins=[self.learnt("EUR", "2", s1=6, s2=3), self.learnt("TOKEN (car wash)", "1", False, "car wash", s1=1)])
+        self.ui.open("teach")
+        self.spin()
+        self.learn("list", "delete-0")
+        self.assertEqual(self.shown("question"), "Cancellare le foto di questa moneta?")
+        self.assertIn("EUR 2: 9 foto", [i.property("text") for i in self.texts()])
+        self.tap(self.find("no"))
+        self.learn("delete-0")
+        self.tap(self.find("yes"))
+        self.assertEqual(self.link.sent, [("teach", {"what": "forget", "currency": "EUR", "value": "2", "in_use": True})])
+        self.learn("more-1")
+        self.assertEqual(self.ui.view["teach"]["title"], "car wash")
+        self.teach(online=True)
+        self.tap(self.find("menuKey"))
+        self.tap(self.find("menu-teach"))                       # from the menu it starts anew
+        self.learn("online")
+        self.assertEqual(self.link.sent[-1], ("teach", {"what": "online", "on": False}))
+
+    def test_every_step_of_teaching_fits(self):
+        many = [self.learnt(c, v, s1=12, s2=6) for c in ("CHF", "EUR", "RUB") for v in ("0.5", "1", "2")]
+        many.append(self.learnt("TOKEN (a car wash with a long name)", "1", False, "a car wash with a long name", s1=1))
+        for size in SIZES:
+            self.make(size)
+            least, touch = (22, 60) if size[0] == 1280 else (14, 36)
+            for lang in ("it", "en"):
+                self.update(language=lang)
+                for coins in ([], many):
+                    self.teach(coins=coins, result=None)
+                    self.ui.open("teach")
+                    self.spin()
+
+                    def fits(step):
+                        with self.subTest(size=size, lang=lang, step=step, coins=len(coins)):
+                            self.spin()
+                            self.check(least, touch, False)
+                    fits("currency")
+                    for currency in ("EUR", "CNY", "UAH"):
+                        self.learn("currency-" + currency)
+                        fits(currency)
+                        self.tap(self.find("teachBack"))
+                    self.learn("list")
+                    fits("list")
+                    self.tap(self.find("teachBack"))
+                    self.learn("another")
+                    fits("code")
+                    self.learn("letter-W", "letter-W", "letter-W", "codeDone", *["digit-9"] * 7)
+                    fits("amount")
+                    self.learn("amountDone")
+                    fits("photo")
+                    label = ("WWW", "9999999", False)
+                    self.answered(n=1, label=label, why=["the photo is not sharp", "the coin was hardly turned since an earlier photo"],
+                                  other="CHF 0.20 (out of use)", waiting=True, kept=False)
+                    fits("doubt")
+                    self.answered(n=2, label=label, why=["the coin is cut off: put it in the middle",
+                                                         "diameter not measured: raise the arm", "the photo is not sharp"],
+                                  other="CHF 0.20 (out of use)", kept=False)
+                    fits("refused photo")
+                    self.answered(n=3, label=label, coins=[*coins, self.learnt("WWW", "9999999", False, s1=6)])
+                    fits("side done")
+
     def test_going_closer_says_that_the_arm_moves(self):
         self.make()
         self.ui.open("test")
@@ -1093,7 +1244,8 @@ class ScreenTest(unittest.TestCase):
         """Every sentence a person can meet, read from the source so that a new one cannot be forgotten."""
         raises = {"Skip", "Trouble", "Refusal", "Refused", "Offline", "RuntimeError", "ValueError", "tell"}
         root, missing, seen = os.path.dirname(machine.__file__), [], 0
-        for f in ("machine.py", "job.py", "trial.py", "rates.py", "recognise.py", "app/controller.py"):
+        for f in ("machine.py", "job.py", "trial.py", "teach.py", "library.py", "rates.py", "recognise.py",
+                  "app/controller.py"):
             with open(os.path.join(root, f)) as fh:
                 tree = ast.parse(fh.read())
             for n in ast.walk(tree):

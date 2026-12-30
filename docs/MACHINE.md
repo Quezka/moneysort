@@ -82,6 +82,20 @@ A touch on the coin photo switches to the same photo with the edges of its relie
 both; `"red_edges": false` in `data/settings.json` sends the plain one only (restart after editing).
 **Avvicina**, on the same page, does move the arm: down to the photo distance above the coin. The last 50 tests are in `data/tests/`.
 
+## Teaching your own coins (Impara moneta)
+
+A coin you have taught is recognised from its photos, on the machine: at once, without internet and at no cost. Only a
+coin the photos do not know is sent to DeepSeek; **DeepSeek: no** on the page stops that, and such a coin then counts as
+not recognised. A counted coin still needs a measured diameter.
+
+Menu, then **Impara moneta**: choose the currency and the value (**Altra** for an old currency, or **Gettone** for
+something that is not a coin), then side 1. Press **Scatta**, turn the coin by a sixth, and again: 6 photos, at least 4.
+Then turn it over and do side 2. Use the same lamp as when counting. The arm does not move and nothing is sent.
+**Monete imparate** lists what is learnt and deletes a coin. The photos are in `data/samples/` and stay after an update.
+
+Photos from earlier coin tests can be taken over (with a `labels.json`, see the top of the script):
+`python3 tools/import_samples.py FOLDER`, then restart the program.
+
 ## The event log (Registro)
 
 Menu, then **Registro**: everything that happened, newest first, with its time: buttons pressed, homing, moves, coins, camera,

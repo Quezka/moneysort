@@ -10,7 +10,7 @@ from typing import NamedTuple
 import cv2
 import numpy as np
 
-from moneysort.vision import find_circles
+from moneysort.vision import SHARPER, Rim, find_circles, washed_out
 
 RAYS = 180
 CROP_PX = 640        # side of the close-up
@@ -40,7 +40,38 @@ def _fit(x, y):
 
 
 def measure(bgr, px, py, r):
-    """Refine the circle (px, py, r). None if there is no clear round edge.
+    """Refine the circle (px, py, r). None if there is no clear round edge."""
+    m = _off_the_shadow(bgr, _outermost(bgr, px, py, r), px, py, r)
+    return None if m and washed_out(bgr, m.px, m.py, m.diameter_px / 2) else m
+
+
+def _off_the_shadow(bgr, found, px, py, r):
+    """With a lamp on one side the outermost edge is often the shadow's: take the sharp rim near by if it is another.
+
+    The shadow's border is soft, the coin's rim is sharp, also where the coin lies on its own shadow.
+    """
+    seed = (found.px, found.py, found.diameter_px / 2) if found else (float(px), float(py), float(r))
+    rim = Rim(bgr, *seed)
+    now = rim.score(*seed) if found else 0.0
+    sharp = rim.sharpest(*seed)
+    then = rim.score(*sharp)
+    if found and then <= now * SHARPER:
+        return found
+    m = _measure(bgr, *sharp, band=(0.95, 1.06))                  # the outer side of the rim, as everywhere else
+    if m is None:
+        return found
+    if found is None:
+        return m if m.coverage >= 0.75 and m.spread <= 1.5 else None
+    edge = rim.score(m.px, m.py, m.diameter_px / 2)
+    if m.coverage < 0.75 * found.coverage:                       # far less of a rim there than here
+        return found
+    if edge > now * SHARPER:
+        return m
+    return Measured(*sharp[:2], 2 * sharp[2], m.spread, m.coverage) if then > now * SHARPER else found
+
+
+def _outermost(bgr, px, py, r):
+    """The outermost clear round edge near the circle (px, py, r), None if there is none.
 
     The circle found first may be the inner disc of a two-colour coin (0.72 of the full size on 1 and 2
     euro), so larger circles round the same centre are tried too and the largest complete one wins.
@@ -90,12 +121,18 @@ def locate(bgr, px, py, r, before, was):
     def full(m):
         return m and Measured((m.px + 0.5) / k - 0.5 + x0, (m.py + 0.5) / k - 0.5 + y0, m.diameter_px / k, m.spread / k, m.coverage)
 
+    def found(m):
+        f = full(m)
+        if k < 1:                       # the shrunk copy blurs the rim into the shadow's border: look again at full size
+            f = _off_the_shadow(bgr, f, f.px, f.py, f.diameter_px / 2)
+        return Located(f, f, None)
+
     views = small, _stretched(small)
     seen = []
     for img in views:
         m = measure(img, ex, ey, er)
         if m and off(m) <= IN_PLACE and abs(m.diameter_px / 2 / er - 1) <= IN_PLACE:
-            return Located(full(m), full(m), None)
+            return found(m)
         if m:
             seen.append(m)
     clear = []
@@ -117,7 +154,7 @@ def locate(bgr, px, py, r, before, was):
             return Located(None, full(m), "another coin is there")
     if off(m) > NEAR_PLACE and np.abs(_tint(small, m) - _tint(before, was)).max() > MAX_TINT:
         return Located(None, full(m), "another coin is there")
-    return Located(full(m), full(m), None)
+    return found(m)
 
 
 def balance(bgr, px, py, r, before, was):
@@ -175,7 +212,7 @@ def _tint(bgr, m):
     return np.array(out)
 
 
-def _measure(bgr, px, py, r):
+def _measure(bgr, px, py, r, band=(0.72, 1.3)):
     px, py, r = float(px), float(py), float(r)                   # a numpy float would make the arrays below float64
     reach = r * 1.3 + 8                                         # only this part of the picture matters
     x0, y0 = max(0, int(px - reach)), max(0, int(py - reach))
@@ -184,7 +221,7 @@ def _measure(bgr, px, py, r):
         return None
     img = cv2.GaussianBlur(part, (0, 0), 1.0).astype(np.float32)
     ang = np.linspace(0, 2 * np.pi, RAYS, endpoint=False, dtype=np.float32)[:, None]
-    rad = np.arange(r * 0.72, r * 1.3, 0.25, dtype=np.float32)[None, :]
+    rad = np.arange(r * band[0], r * band[1], 0.25, dtype=np.float32)[None, :]
     mx, my = px + rad * np.cos(ang), py + rad * np.sin(ang)
     prof = cv2.remap(img, mx - x0, my - y0, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
     step = 2                                                     # compare samples half a px either side

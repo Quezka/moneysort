@@ -13,10 +13,15 @@ daemon keeps running arm-only.
 `still()` takes one sharp colour picture. The normal stream has to stop for it, because USB 2 has no room for both.
 Only the background thread ever starts or stops a stream; other threads ask it. Nobody who does not call `still()`
 notices any difference.
+
+Manual settings (hardware/controls.py) exist only after `controls.load()`; the old program never calls it. With a
+manual exposure the metering on the coin stays off.
 """
 import logging
 import threading
 import time
+
+from moneysort.hardware.controls import Controls
 
 try:
     import numpy as np
@@ -52,6 +57,27 @@ log = logging.getLogger("moneysort.camera")
 AUTO_WB = True
 WHITE_BALANCE = 4600
 WARMUP_FRAMES = 30
+
+
+class _Sensor:
+    """The colour sensor as hardware/controls.py wants it: options by their name."""
+
+    def __init__(self, sensor):
+        self.s = sensor
+
+    def supports(self, name):
+        option = getattr(rs.option, name, None)
+        return option is not None and self.s.supports(option)
+
+    def range(self, name):
+        r = self.s.get_option_range(getattr(rs.option, name))
+        return r.min, r.max, r.step, r.default
+
+    def get(self, name):
+        return self.s.get_option(getattr(rs.option, name))
+
+    def set(self, name, value):
+        self.s.set_option(getattr(rs.option, name), value)
 
 
 def still_modes(profiles, larger_than, usb3):
@@ -132,16 +158,17 @@ class _Metering:
         return a
 
 
+def _metadata(frame, name):
+    try:
+        what = getattr(rs.frame_metadata_value, name)
+        return int(frame.get_frame_metadata(what)) if frame.supports_frame_metadata(what) else None
+    except Exception:
+        return None
+
+
 def _exposure(frame):
     """(exposure in tenths of a millisecond, gain) of a colour picture; None for what the driver does not report."""
-    out = []
-    for name in ("actual_exposure", "gain_level"):
-        try:
-            what = getattr(rs.frame_metadata_value, name)
-            out.append(int(frame.get_frame_metadata(what)) if frame.supports_frame_metadata(what) else None)
-        except Exception:
-            out.append(None)
-    return out
+    return [_metadata(frame, "actual_exposure"), _metadata(frame, "gain_level")]
 
 
 class _Still:
@@ -156,14 +183,18 @@ class _Still:
 
 
 class Camera:
+    controls = None                     # the manual settings (see __init__)
     _want = None                        # the _Still being waited for or taken
     still_info = None                   # how the last still was exposed: {"exposure", "gain", "on_coin"}
     _meter = True                       # False once the exposure area could not be put back
+    fps = None                          # of the normal stream
+    _sensor = None                      # the colour sensor of the running stream
 
     def __init__(self):
         self.ok = False
         self.error = None
         self.desc = None
+        self.controls = Controls(AUTO_WB)
         self._lock = threading.Lock()
         self._color = None
         self.count = 0                  # pictures taken so far
@@ -232,6 +263,7 @@ class Camera:
                 self._pipe = pipe
                 self._align = rs.align(rs.stream.color)
                 self._depth_scale = profile.get_device().first_depth_sensor().get_depth_scale()
+                self.fps = cfps
                 self.desc = f"colour {cw}x{ch}@{cfps} ({'USB3' if usb3 else 'USB2'})"
                 return
             except RuntimeError as e:
@@ -247,7 +279,7 @@ class Camera:
         try:
             profile = pipe.start(cfg)
             self._tune_color(profile)
-            for _ in range(WARMUP_FRAMES):           # let auto-exposure + WB settle
+            for _ in range(self._warmup()):           # let auto-exposure + WB settle
                 pipe.wait_for_frames(2000)
                 if metering:
                     metering.begin(profile)
@@ -257,6 +289,17 @@ class Camera:
                 metering.end()
             self._halt(pipe)
             raise
+
+    def _warmup(self):
+        """Pictures to wait for after a start. A long manual exposure makes each of them slow, and nothing has to
+        settle on it: about five seconds at most."""
+        e = self.controls.exposure()
+        return WARMUP_FRAMES if not e else max(min(8, WARMUP_FRAMES), min(WARMUP_FRAMES, int(50000 / e)))
+
+    @property
+    def manual_white_balance(self):
+        """True: the colours are the operator's, so nothing may be corrected afterwards."""
+        return self.controls.manual_white_balance
 
     @staticmethod
     def _halt(pipe):
@@ -300,12 +343,16 @@ class Camera:
                 return
             pipe, self._pipe = self._pipe, None
             self._halt(pipe)
-            for mode in self._good_modes()[:STILL_TRIES]:
+            modes, e = self._good_modes(), self.controls.exposure()
+            if e:       # first the rates whose frame is long enough for the manual exposure, at the same size
+                modes.sort(key=lambda m: (-m[0] * m[1], m[2] * e > 10000))
+            for mode in modes[:STILL_TRIES]:
                 if req.off or not self._run:
                     break
                 w, h, fps = mode
                 pipe = None
-                metering = _Metering(*req.circle, req.intr) if self._meter else None
+                metering = (_Metering(*req.circle, req.intr)
+                            if self._meter and not self.controls.manual_exposure else None)
                 try:
                     pipe, _ = self._stream((rs.stream.color, w, h, rs.format.bgr8, fps), metering=metering)
                     color = pipe.wait_for_frames(2000).get_color_frame()
@@ -342,8 +389,11 @@ class Camera:
                 cs.set_option(rs.option.enable_auto_white_balance, 1 if AUTO_WB else 0)
             if not AUTO_WB and cs.supports(rs.option.white_balance):
                 cs.set_option(rs.option.white_balance, float(WHITE_BALANCE))
+            self._sensor = _Sensor(cs)
         except Exception:
             pass
+        if self.controls.active and self._sensor:    # the operator's choice, over the automatic modes set above
+            self.controls.apply(self._sensor, restart=True)
 
     def _capture(self):
         fails = 0
@@ -352,6 +402,8 @@ class Camera:
                 self._take_still(self._want)         # raises if the normal stream does not come back
                 fails = 0
                 continue
+            if self._sensor and self.controls.due():
+                self.controls.apply(self._sensor)
             try:
                 frames = self._align.process(self._pipe.wait_for_frames(2000))
                 depth = frames.get_depth_frame()
@@ -363,6 +415,10 @@ class Camera:
                 img = np.array(color.get_data())                 # BGR
                 dep = np.array(depth.get_data())                 # uint16 HxW
                 intr = depth.profile.as_video_stream_profile().intrinsics
+                if self.controls.active:
+                    self.controls.seen({"exposure": _metadata(color, "actual_exposure"),
+                                        "gain": _metadata(color, "gain_level"),
+                                        "white_balance": _metadata(color, "white_balance")})
                 with self._lock:
                     self._color, self._depth, self._intr = img, dep, intr
                     self.count += 1
@@ -426,6 +482,9 @@ class Camera:
     def wait_new(self, n, timeout, giveup=lambda: False):
         """Wait for `n` more pictures (at 6 a second on USB 2 the latest one can be from before a move).
         The time a still takes does not count."""
+        e = self.controls.exposure() if self.controls else None
+        if e:
+            timeout += n * e / 10000                     # a long exposure slows the pictures down
         want, end = self.count + n, time.monotonic() + timeout
         while self.count < want:
             if self._want is not None and self.ok:

@@ -246,6 +246,80 @@ PATTERNS = [
     (r"home switch (.*) does not read stably.*", "Finecorsa {0} instabile: controlla il cavo. Mi sono fermata."),
     (r"put exactly one coin under the camera \(I see (\d+)\)", "Metti una sola moneta sotto la fotocamera (ne vedo {0})"),
 ]
+IT.update({     # the camera page and its lines in the log
+    "Exposure": "Esposizione", "Gain": "Guadagno", "White balance": "Bilanciamento del bianco", "Contrast": "Contrasto",
+    "Brightness": "Luminosità", "Saturation": "Saturazione", "Gamma": "Gamma", "Backlight compensation": "Controluce",
+    "Mains frequency": "Frequenza di rete", "Exposure mode": "Modo esposizione", "White balance mode": "Modo del bianco",
+    "Exposure (ms)": "esposizione (ms)", "gain": "guadagno", "white balance (K)": "bianco (K)", "sharpness": "nitidezza",
+    "contrast": "contrasto", "brightness": "luminosità", "saturation": "saturazione", "gamma": "gamma",
+    "backlight compensation": "controluce", "mains frequency": "frequenza di rete", "exposure mode": "modo esposizione",
+    "white balance mode": "modo del bianco", "automatic": "automatico", "manual": "manuale", "off": "spenta",
+    "Automatic": "Auto", "Auto": "Auto", "Manual": "Manuale", "Now {0}": "Ora {0}", "By itself": "Automatico",
+    "Main": "Principali", "Other": "Altre", "Copy from automatic": "Copia dall'automatico", "Defaults": "Predefinite",
+    "No": "No", "Yes": "Sì", "Off": "No", "Mains": "Rete",
+    "Changes show in the picture at once.": "Le modifiche si vedono subito nell'immagine.",
+    "The camera refused: {0}. The earlier value stays.": "La fotocamera rifiuta: {0}. Resta il valore di prima.",
+    "Long exposure: the picture is slower.": "Esposizione lunga: l'immagine va più lenta.",
+    "To change the gain, set the exposure to Manual.": "Per il guadagno, metti l'esposizione su Manuale.",
+    "Restore the camera settings?": "Rimettere le impostazioni della fotocamera?",
+    "All camera settings go back to how they were at first.": "La fotocamera torna tutta come all'inizio.",
+    "Restore": "Rimetti", "the camera does not offer these settings": "La fotocamera non offre queste regolazioni",
+    "the camera does not report its automatic values: check the picture":
+    "La fotocamera non dice i valori automatici: controlla l'immagine",
+    "camera, {name}: {new}[, before {old}]": "fotocamera, {name}: {new}[, prima {old}]",
+    "camera: automatic values copied[, exposure {ms} ms][, gain {gain}][, white balance {kelvin} K]":
+    "fotocamera: copiati i valori automatici[, esposizione {ms} ms][, guadagno {gain}][, bianco {kelvin} K]",
+    "camera: default settings restored": "fotocamera: impostazioni predefinite",
+    "the camera refused a value: {name}": "la fotocamera ha rifiutato un valore: {name}",
+})
+NAMES.update({
+    "cam_auto_exposure": "exposure mode", "cam_auto_white_balance": "white balance mode", "cam_exposure": "Exposure (ms)",
+    "cam_gain": "gain", "cam_white_balance": "white balance (K)", "cam_sharpness": "sharpness",
+    "cam_contrast": "contrast", "cam_brightness": "brightness", "cam_saturation": "saturation", "cam_gamma": "gamma",
+    "cam_backlight_compensation": "backlight compensation", "cam_power_line_frequency": "mains frequency",
+    "cam_auto": "automatic", "cam_manual": "manual", "cam_off": "off",
+})
+IT.update({     # teaching coins (teach.py, teach_page.py), and answers from the samples
+    "Teach a coin": "Impara moneta", "Which currency?": "Quale valuta?", "{0}: which value?": "{0}: quale valore?",
+    "Which code? {0}": "Quale sigla? {0}", "Another": "Altra", "Token": "Gettone",
+    "Learnt coins ({0})": "Monete imparate ({0})", "Learnt coins": "Monete imparate",
+    "DeepSeek: on": "DeepSeek: sì", "DeepSeek: off": "DeepSeek: no", "Next": "Avanti", "Still valid: no": "Valida: no",
+    "Still valid: yes": "Valida: sì", "Side 1": "Lato 1", "Side 2": "Lato 2", "Take the photo": "Scatta",
+    "Undo last photo": "Annulla ultima", "Other coin": "Cambia moneta", "Keep it anyway": "Tieni lo stesso",
+    "Throw it away": "Scarta", "Photos of this side: {0} of {1}": "Foto di questo lato: {0} di {1}",
+    "Photos of this side: {0}": "Foto di questo lato: {0}", "Turn the coin by a sixth.": "Gira la moneta di un sesto.",
+    "This side is done.": "Questo lato è fatto.", "Now turn it over and choose side 2.": "Ora voltala e scegli il lato 2.",
+    "Photo not kept:": "Foto non tenuta:", "Careful:": "Attenzione:",
+    "the coin is cut off: put it in the middle": "la moneta è tagliata: mettila al centro",
+    "no readable picture": "Immagine illeggibile",
+    "the photo is not sharp": "la foto non è nitida",
+    "the coin was hardly turned since an earlier photo": "la moneta è girata troppo poco",
+    "already learnt as {0}": "la conosco già come {0}", "Side {0}: {1}": "Lato {0}: {1}",
+    "More photos": "Altre foto", "Delete": "Cancella", "No coin learnt yet": "Nessuna moneta imparata",
+    "One moment": "Un momento", "More letters": "Altre lettere",
+    "Delete the photos of this coin?": "Cancellare le foto di questa moneta?", "{0}: {1} photos": "{0}: {1} foto",
+    "that is not a coin": "Questa non è una moneta", "there is no photo to undo": "Non c'è una foto da annullare",
+    "not a coin": "non è una moneta", "Not a coin": "Non è una moneta", "token {0}": "gettone {0}",
+    "not among the samples": "non è tra i campioni", "Known from the samples": "Riconosciuta dai campioni",
+    "Samples only": "Solo campioni", "Score": "Punteggio", "Ask DeepSeek": "chiedi a DeepSeek",
+    "learning photo started": "foto da imparare iniziata",
+    "learning photo finished in {seconds} s": "foto da imparare finita in {seconds} s",
+    "learning photo interrupted after {seconds} s": "foto da imparare interrotta dopo {seconds} s",
+    "learning photo failed: {why}": "foto da imparare non riuscita: {why}",
+    "learnt: {what}, side {side}, photo {number}": "imparata: {what}, lato {side}, foto {number}",
+    "learnt photos removed: {number} of {what}": "foto imparate cancellate: {number} di {what}",
+    "coin {coin}: {currency} {value} from the samples, score {score}, {seconds} s":
+    "moneta {coin}: {currency} {value} dai campioni, punteggio {score}, {seconds} s",
+    "coin {coin}: not a coin, {what}, score {score}, {seconds} s":
+    "moneta {coin}: non è una moneta, {what}, punteggio {score}, {seconds} s",
+    "coin test: {currency} {value} from the samples, score {score}, {px} px[, {mm} mm]":
+    "prova moneta: {currency} {value} dai campioni, punteggio {score}, {px} px[, {mm} mm]",
+    "coin test: not a coin, {what}, score {score}, {px} px[, {mm} mm]":
+    "prova moneta: non è una moneta, {what}, punteggio {score}, {px} px[, {mm} mm]",
+})
+NAMES["ask_online"] = "Ask DeepSeek"
+PATTERNS.append((r"token (\d+)", "gettone {0}"))
+PATTERNS.append((r"the camera does not accept this value: (.*)", "La fotocamera non accetta questo valore: {0}"))
 ADVICE = [      # what a person can do, for each problem that pauses the machine
     (r"not reachable|service busy|unreadable", "Check the internet, then press Resume."),
     (r"no credit", "Add credit to the account, then press Resume."),
@@ -298,7 +372,9 @@ def number(value, lang="it", places=None):
 
 
 def coin(label, lang="it"):
-    """"USD 0.25" -> "USD 0,25", "GBP 1 (out of use)" -> "GBP 1, fuori corso"."""
+    """"USD 0.25" -> "USD 0,25", "GBP 1 (out of use)" -> "GBP 1, fuori corso"; a token's name stays."""
+    if not re.match(r"[A-Z]{3} ", label):
+        return t(label, lang)
     currency, _, rest = label.partition(" ")
     amount, _, old = rest.partition(" ")
     return f"{currency} {number(amount, lang)}" + (", " + t("out of use", lang) if old else "") if amount else label

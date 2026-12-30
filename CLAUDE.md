@@ -28,6 +28,9 @@ The repo is the single source of truth:
   then Bank of Italy, once a day, or typed in; exact decimals), `screen/` (Qt touchscreen), `recognise.py` (DeepSeek; every coin is asked twice,
   `domain/coins.judge` believes only two equal, sure answers that fit `domain/circulation.py`, the table of real coins, diameters and metals;
   without a measured diameter nothing is counted), `sim.py` (pretend hardware, `--sim`).
+  `samples.py` + `library.py` = the user's own coins, recognised from sample photos (`data/samples/`) BEFORE DeepSeek
+  (setting `ask_online` switches DeepSeek off); `teach.py` + `screen/teach_page.py` = the page Teach a coin;
+  `tools/import_samples.py` imports coin-test photos.
   `events.py` = event log in `data/events/` (a JSON line per event, table `EVENTS` = every code; `add()` never blocks), `watch.py` = state
   changes, the arm's log messages and the Pi turned into events, `screen/journal.py` = the page Registro. New event: a line in `EVENTS` and its Italian in `screen/text.py`.
   Settings, counts, rates and photos in `data/`, key in `secrets/` (both git-ignored; never print the key).
