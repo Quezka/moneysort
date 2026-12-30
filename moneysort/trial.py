@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import cv2
 
 from moneysort.job import CoinJob
-from moneysort.measure import brightness
+from moneysort.measure import brightness, sharpness
 from moneysort.recognise import Offline, Refused
 
 log = logging.getLogger("moneysort.trial")
@@ -33,9 +33,10 @@ class NoArm:
 
 
 class Trial(CoinJob):
-    def __init__(self, camera, settings, recogniser, folder, log_to):
+    def __init__(self, camera, settings, recogniser, folder, log_to, height=lambda: None):
         super().__init__(SimpleNamespace(arm=NoArm(), camera=camera, gripper=None), settings, None, recogniser)
         self.folder, self.log_to = folder, log_to       # `events` stays silent: these are not coins of a count
+        self.height = height                            # -> height of the nozzle in mm, None if not known
         self.n, self.result = 0, None
         self.photo = None                               # (number of the test, the photo sent)
 
@@ -46,31 +47,36 @@ class Trial(CoinJob):
     def state(self):
         return {"phase": self.phase, "result": self.result}
 
-    def run(self):
+    def run(self, ask=True):
+        """`ask` False: only the photo and its figures; nothing is sent anywhere."""
         t0 = time.monotonic()
         try:
             self.phase = "photo"
+            height = self.height()
             shot = self._shoot(self._middle_coin())
-            self.phase = "identifying"
-            verdict, error = self._question(shot)
+            verdict = error = None
+            if ask:
+                self.phase = "identifying"
+                verdict, error = self._question(shot)
         finally:
             self.phase = "idle"
         light, burnt = brightness(shot.picture, shot.seen)
         how, no = self.cam.still_info or {}, shot.refused
-        who = verdict and verdict.who
+        who, guess = verdict and verdict.who, verdict and verdict.guess
         h, w = shot.picture.shape[:2]
         r = {
             "time": time.strftime("%Y-%m-%dT%H:%M:%S"), "seconds": round(time.monotonic() - t0, 1),
             "known": who is not None, "label": who and who.label, "currency": who and who.currency,
             "amount": who and format(who.amount, "f"), "country": who and who.country, "in_use": who and who.in_use,
             "confidence": who and round(who.confidence, 3), "error": error,
-            "why": verdict and verdict.why, "answers": [self._plain(a) for a in verdict.answers] if verdict else [],
+            "asked": ask, "guess": guess and guess.label, "why": verdict and verdict.why, "answers": [self._plain(a) for a in verdict.answers] if verdict else [],
             "sharp": no is None, "not_sharp": no and no.why,
             "rejected": no and no.picture is not None and {
                 "picture": [no.picture.shape[1], no.picture.shape[0]], "expected": self._circle(no.expected),
                 "found": self._circle(no.found)} or None,
             "mm": shot.mm and round(shot.mm, 1), "distance_mm": round(shot.coin["depth_m"] * 1000) or None,
-            "px": round(shot.seen.diameter_px), "picture": [w, h], "us_cents": verdict and verdict.cents,
+            "nozzle_mm": height and round(height, 1), "sharpness": round(sharpness(shot.picture, shot.seen), 1),
+            "colours": shot.colours, "px": round(shot.seen.diameter_px), "picture": [w, h], "us_cents": verdict and verdict.cents,
             "brightness": round(light), "burnt": round(burnt, 2),
             "light": "dark" if light < DARK else "bright" if light > BRIGHT or burnt > BURNT else None,
             "exposure_100us": how.get("exposure"), "gain": how.get("gain"), "exposed_for_coin": how.get("on_coin", False),
@@ -93,7 +99,11 @@ class Trial(CoinJob):
 
     @staticmethod
     def _plain(a):
-        return a and {"label": a.label, "country": a.country, "confidence": round(a.confidence, 3)}
+        """An answer for the screen and the file. label None: it does not know the coin, but said what it looks like."""
+        if a is None:
+            return None
+        coin = {"label": a.label, "country": a.country, "confidence": round(a.confidence, 3)} if a else {"label": None}
+        return {**coin, "metal": a.metal, "read": a.read}
 
     @staticmethod
     def _circle(c):
@@ -101,7 +111,9 @@ class Trial(CoinJob):
 
     def _note(self, r):
         v = {"px": r["px"], "mm": r["mm"], "cents": r["us_cents"]}
-        if r["error"]:
+        if not r["asked"]:
+            self.log_to.add("test_photo", px=r["px"], mm=r["mm"], sharp=r["sharpness"])
+        elif r["error"]:
             self.log_to.add("test_unanswered", why=r["error"], **v)
         elif r["known"]:
             self.log_to.add("test_recognised", currency=r["currency"], value=r["amount"],

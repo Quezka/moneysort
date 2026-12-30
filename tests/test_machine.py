@@ -67,7 +67,7 @@ time.sleep(0.8)
 m.state()
 m.events.flush()
 codes = [r["code"] for r in read(d + "/events", date.today().isoformat())[0]][::-1]
-assert codes[-3:] == ["hand_start", "travel_limit", "hand_end"], codes
+assert set(codes[-3:-1]) == {"hand_start", "travel_limit"} and codes[-1] == "hand_end", codes     # two threads: either first
 print("fine", flush=True)
 os._exit(0)
 """
@@ -138,9 +138,37 @@ class MachineTest(unittest.TestCase):
         for name in ("home", "jog", "new_count", "enable", "calibrate_look"):
             self.assertIn("busy", self.do(name, **({"out": 1} if name == "jog" else {}))["text"], name)
 
+    def test_moving_by_hand(self):
+        self.make()
+        arm = self.rig.arm
+        arm.jog, arm.nudge = unittest.mock.Mock(), unittest.mock.Mock()
+        self.do("jog", out=1)                                   # nothing said: the fine speed
+        self.do("jog", speed="fast", up=-1)
+        self.do("jog", speed="fine", base=1)
+        self.do("jog", speed="fast", elbow=5)
+        call = unittest.mock.call
+        self.assertEqual(arm.jog.mock_calls, [
+            call(cart=[12, 0, 0], arm_frame=True, ramp_s=0.2), call(cart=[0, 0, -50], arm_frame=True, ramp_s=0.3),
+            call(rates={"z": 2, "y": 0, "x": 0}, ramp_s=0.2), call(rates={"z": 0, "y": 0, "x": 5}, ramp_s=0.3)])
+        self.do("nudge", side=-1)
+        self.do("nudge", shoulder=1)
+        self.assertEqual(arm.nudge.mock_calls, [call(cart=[0, -1, 0], arm_frame=True), call(rates={"z": 0, "y": 0.2, "x": 0})])
+        arm.jog.reset_mock()
+        arm.nudging = True                                      # a tap is still being done: not an error, just not yet
+        n = self.m.state()["notice"]["n"]
+        self.do("jog", out=1)
+        self.assertEqual((arm.jog.called, self.m.state()["notice"]["n"]), (False, n))
+        self.do("jog")                                          # the finger is off
+        arm.jog.assert_called_once_with()
+        self.do("stop")
+        arm.jog.reset_mock()
+        self.do("jog")                                          # after STOP it says nothing and does nothing
+        self.assertEqual((arm.jog.called, self.m.state()["notice"]["text"]), (False, "stopped: motors off"))
+
     def test_nonsense_is_refused_and_does_no_harm(self):
         self.make()
-        for cmd in ({"do": "fly"}, {"do": None}, {}, [], {"do": "start", "mode": "x"}, {"do": "jog", "out": "far"},
+        for cmd in ({"do": "fly"}, {"do": None}, {}, [], {"do": "start", "mode": "x"}, {"do": "jog", "out": "far"}, {"do": "jog", "out": 1, "speed": "warp"},
+                    {"do": "nudge", "sideways": 1},
                     {"do": "start", "mode": "sort"}, {"do": "save_rate", "currency": "EUR", "value": "1"},
                     {"do": "save_rate", "currency": "USD", "value": "0"}, {"do": "rates_download", "on": "yes"}):
             n = self.m.state()["notice"]["n"]

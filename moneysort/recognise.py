@@ -30,8 +30,10 @@ KEY_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 PROMPT = """You identify coins for a counting machine. The photo shows one coin from above, either side, any country, \
 any rotation. Use the text, numerals, portrait or emblem, metal colour and the measured diameter together.
 The diameter is measured by a camera and can be off by about 1 mm.
-Answer with one json object and nothing else:
-{"known": true, "country": "Italy", "currency": "EUR", "amount": "0.20", "in_use": true, "confidence": 0.95}
+First describe what you see, then identify. Answer with one json object and nothing else, its keys in this order:
+{"metal": "yellow", "read": "20 EURO CENT", "known": true, "country": "Italy", "currency": "EUR", "amount": "0.20", "in_use": true, "confidence": 0.95}
+- metal: "copper", "yellow", "silver", "bimetal, yellow centre" or "bimetal, silver centre".
+- read: the letters and digits you can really read, "" if none. Never fill in what should be there.
 - currency: ISO 4217 code of the coin (EUR, USD, RUB, CNY, JPY, GBP, ...). A coin from before a currency reform has the \
 old code (ITL, DEM, SUR, TRL).
 - amount: face value in the main unit, as a string. 20 euro cents is "0.20", a US quarter is "0.25", 5 roubles is "5", \
@@ -39,8 +41,8 @@ old code (ITL, DEM, SUR, TRL).
 - in_use: true if this very coin is still legal tender today. false if it was withdrawn or its currency was replaced, \
 even when the currency code is still in use (an old round one pound coin). If you do not know, answer false.
 - confidence: 0 to 1, how sure you are of both currency and amount.
-The numeral or the inscription must be readable in the photo; if neither is, answer {"known": false}.
-If it is not a coin, is a token, is unreadable, or two answers are plausible, answer {"known": false}.
+The coin must fit its metal: EUR 0.01 to 0.05 are copper, EUR 0.10 to 0.50 yellow, EUR 1 and 2 bimetal.
+Set "known" to false, and leave out what follows it, if neither the numeral nor the inscription is readable, if only a digit is readable and several countries are possible, if the metal does not fit, or if it is not a coin or is a token.
 Never guess: a wrong answer makes the total wrong, "known": false only leaves the coin out of it."""
 
 
@@ -90,7 +92,7 @@ class DeepSeek:
             "response_format": {"type": "json_object"},
             **({"reasoning": {"enabled": self.thinking}, "provider": {"only": ["deepseek"]}} if routed else
                {"thinking": {"type": "enabled" if self.thinking else "disabled"}}),
-            "max_tokens": 4000 if self.thinking else 300,
+            "max_tokens": 4000 if self.thinking else 400,
         }
 
     def identify(self, jpeg, diameter_mm=None):

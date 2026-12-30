@@ -38,6 +38,7 @@ WORDS = {   # the fixed texts of the pages, by the name QML uses
     "test1": "Put ONE coin in the middle of the picture.", "test2": "Press Test. The arm stays still.",
     "test3": "Is the coin small in the picture? Press Go closer, then Test.",
     "test": "Test", "testAgain": "Test again", "approach": "Go closer", "back": "Back",
+    "photoOnly": "Photo only", "fine": "Fine", "fast": "Fast",
     "currency": "Currency", "inEuro": "In euro", "noForeign": "No foreign coins yet", "missing": "no rate",
     "daily": "Download every day", "yes": "On", "no": "Off", "oneEuro": "One euro is", "save": "Save",
     "home": "Home the arm", "goLook": "Go above the pile", "pumpTest": "Test the pump", "newCount": "New count",
@@ -52,6 +53,9 @@ GOOD_S, BAD_S = 5, 9            # how long a message stays
 
 def cap(text):
     return text[:1].upper() + text[1:]
+
+
+SAID_MAX = 50           # letters of an answer on one line of the coin test
 
 
 class Pictures(QQuickImageProvider):
@@ -81,6 +85,7 @@ class Screen(QObject):
         self.pictures, self._pic_n, self._pic, self._eye = Pictures(), 0, None, False
         self.photos, self._photo, self._read = Pictures(), None, None       # the coin test: photo, and result put away
         self._ask, self._next, self._next_at = None, None, 0.0
+        self.speed = "fine"                 # of moving by hand; chosen anew at every start
         self._lost, self._notice_n, self._note, self._fault, self._last_fault = 0, None, None, None, ""
         self._view = {}
         self.journal = Journal()
@@ -101,6 +106,7 @@ class Screen(QObject):
     @Slot()
     def stop(self):
         self.link.send("stop")              # first, and on its own
+        self._view = {**self._view, "free": False}      # the buttons let go now: nothing more is sent for them
         self.released.emit()
         self._ask = None
         self.refresh()
@@ -120,7 +126,25 @@ class Screen(QObject):
     def jog(self, axis, sign):
         """Called again and again while a button is held; the machine stops the arm by itself when this ends."""
         if self._view["free"]:
-            self.link.send("jog", **{axis: sign})
+            self.link.send("jog", speed=self.speed, **{axis: sign})
+
+    @Slot(str, int)
+    def nudge(self, axis, sign):
+        """A finger has come down at the fine speed: one small step. If it stays, jog() follows."""
+        if self._view["free"]:
+            self.link.send("nudge", **{axis: sign})
+
+    @Slot()
+    def halt(self):
+        """The finger is off: do not wait for the machine to notice."""
+        if self._view["free"]:
+            self.link.send("jog")
+
+    @Slot(str)
+    def setSpeed(self, speed):
+        self.released.emit()
+        self.speed = speed
+        self.refresh()
 
     @Slot(str)
     @Slot(str, "QVariantMap")
@@ -226,22 +250,33 @@ class Screen(QObject):
         if photo and photo[0] == r["n"]:
             out["photo"] = r["n"]
         out["light"], out["long"] = tr(LIGHT.get(r["light"], "")), bool(r["error"])
-        out["answer"] = (tr(r["error"]) if r["error"] else coin_words(r["label"], self.lang) if r["known"] else
-                         tr("Not recognised coin"))
-        if not r["known"] and not r["error"]:
-            said = [f"{coin(a['label'], self.lang)} ({round(a['confidence'] * 100)}%)" if a else tr("does not know")
-                    for a in r["answers"]]
-            out["why"], out["said"] = tr(r["why"] or ""), f"{tr('Answers')}: {'; '.join(said)}" if said else ""
+        out["answer"] = (tr("Photo only") if not r["asked"] else tr(r["error"]) if r["error"] else
+                         coin_words(r["label"], self.lang) if r["known"] else
+                         f"{tr('Not counted')}: {coin(r['guess'], self.lang)}" if r["guess"] else tr("Not recognised coin"))
+        out["why"], out["said"] = tr(r["why"] or ""), "\n".join(self._said(a, tr) for a in r["answers"])
         if r["not_sharp"]:
             why = tr(r["not_sharp"])
             out["blurred"] = f"{tr('Photo not sharp')}: {why[0].lower()}{why[1:]}"
         w, h = r["picture"]
         out["rows"] = [{"name": tr(n), "value": v} for n, v in (
-            ("Certainty", f"{round(r['confidence'] * 100)}%" if r["known"] else "–"),
+            ("Certainty", f"{round(r['confidence'] * 100)}%" if r["known"] else "–") if r["asked"] else
+            ("Sharpness", number(r["sharpness"], self.lang)),
             ("Diameter", f"{number(r['mm'], self.lang)} mm" if r["mm"] else tr("not measured")),
             ("Distance", f"{number(r['distance_mm'], self.lang)} mm" if r["distance_mm"] else tr("not measured")),
             ("Coin width", f"{r['px']} px, {w}x{h}"),
-            ("Time", f"{r['time'][11:16]}, {round(r['seconds'])} s"))]
+            ("Time", f"{r['time'][11:16]}, {round(r['seconds'])} s") if r["asked"] else
+            ("Nozzle height", f"{number(r['nozzle_mm'], self.lang)} mm" if r["nozzle_mm"] is not None else tr("not known")))]
+        return out
+
+    def _said(self, a, tr):
+        """One answer on one line: the coin, how sure, the metal, and as much of the lettering as fits."""
+        if not a:
+            return tr("does not know")
+        out = f"{coin(a['label'], self.lang)} ({round(a['confidence'] * 100)}%)" if a["label"] else tr("does not know")
+        out += f", {tr(a['metal'])}" if a["metal"] else ""
+        room = SAID_MAX - len(out) - 4
+        if a["read"] and room >= 4:
+            out += f", “{a['read'] if len(a['read']) <= room else a['read'][:room - 1].rstrip() + '…'}”"
         return out
 
     def tell(self, text, bad):
@@ -336,7 +371,7 @@ class Screen(QObject):
             "ring": [float(v) for v in s["target"]] if s and s["target"] else None,
             "coin": self._coin_name(s, tr),
             "camera": bool(s and s["camera"]["ok"]),
-            "words": {k: tr(v) for k, v in WORDS.items()}, "point": "," if self.lang == "it" else ".",
+            "speed": self.speed, "words": {k: tr(v) for k, v in WORDS.items()}, "point": "," if self.lang == "it" else ".",
             "empty": tr("Starting") if s is None else tr("Camera not ready"),
             "hint": self._hint(s, idle, tr),
             "tip": [{"name": f"{tr('Nozzle')} {n}", "value": f"{number(v, self.lang)} mm"} for n, v in zip("XYZ", s["tip"])]

@@ -15,11 +15,12 @@ from moneysort.vision import find_circles
 RAYS = 180
 CROP_PX = 640        # side of the close-up
 FIND_R = 50          # locate() works on a picture shrunk until the coin has this radius, about as in the normal picture
+NEAR_PLACE = 0.35    # nearer than this there is no room for another coin: its colour is not looked at
 IN_PLACE = 0.15      # a coin this near to the expected place and size (share of the radius) is the expected one
 MOVED = 0.8          # it may have moved this far: the middle of a coin lying beside it is at least 1.7 away
 RESIZED = 0.2
 CLEAR = 0.55         # share of the edge that must be seen on a coin that is not in its place
-MAX_TINT = 10        # colours further apart than this (Lab) are two coins
+MAX_TINT = 14        # colours further apart than this (Lab) are two coins
 
 
 @dataclass(frozen=True)
@@ -51,11 +52,13 @@ def measure(bgr, px, py, r):
             best = m
     if best and best.coverage < 0.75:       # maybe on one side the edge of the shadow was taken: try a little further in
         br = best.diameter_px / 2
-        tries = (_measure(bgr, best.px + br * 0.06 * np.cos(a), best.py + br * 0.06 * np.sin(a), br * k)
-                 for a in np.arange(8) * np.pi / 4 for k in (0.78, 0.85))
-        inner = max((m for m in tries if m and m.diameter_px > br * 2 * 0.88), key=lambda m: m.coverage, default=None)
-        if inner and inner.coverage > best.coverage + 0.1:
-            best = inner
+        for d in (0.06, 0.15):
+            tries = (_measure(bgr, best.px + br * d * np.cos(a), best.py + br * d * np.sin(a), br * k)
+                     for a in np.arange(8) * np.pi / 4 for k in (0.78, 0.85))
+            inner = max((m for m in tries if m and m.diameter_px > br * 2 * 0.88), key=lambda m: m.coverage, default=None)
+            if inner and inner.coverage > best.coverage + 0.1:
+                best = inner
+                break
     return best
 
 
@@ -112,9 +115,34 @@ def locate(bgr, px, py, r, before, was):
     for x, y in _neighbours(before, was):
         if np.hypot(m.px - ex - (x - was.px) * scale, m.py - ey - (y - was.py) * scale) < np.hypot(m.px - ex, m.py - ey):
             return Located(None, full(m), "another coin is there")
-    if np.abs(_tint(small, m) - _tint(before, was)).max() > MAX_TINT:
+    if off(m) > NEAR_PLACE and np.abs(_tint(small, m) - _tint(before, was)).max() > MAX_TINT:
         return Located(None, full(m), "another coin is there")
     return Located(full(m), full(m), None)
+
+
+def balance(bgr, px, py, r, before, was):
+    """Give the sharp picture the colours of the normal one -> (picture, [blue, green, red] factors; None = left alone).
+
+    The camera's automatic white balance starts anew for each sharp picture and may settle on green or pink. Compared is
+    what lies around the coin, the same things in both pictures; the brightness stays as it is.
+    """
+    new, old = _around(bgr, px, py, r), _around(before, was.px, was.py, was.diameter_px / 2)
+    if new is None or old is None:
+        return bgr, None
+    gain = old / new
+    gain = gain * new.mean() / (new * gain).mean()
+    if not 0.5 < gain.min() <= gain.max() < 2:
+        return bgr, None
+    return (bgr * gain.astype(np.float32)).clip(0, 255).astype(np.uint8), [round(float(g), 3) for g in gain]
+
+
+def _around(bgr, px, py, r):
+    """Middle colour of a ring around the coin, None if it is too dark or burnt out."""
+    y, x = np.ogrid[:bgr.shape[0], :bgr.shape[1]]
+    far = np.hypot(x - px, y - py)
+    ring = bgr[(far > r * 1.5) & (far < r * 2.5)]
+    mid = np.median(ring, axis=0) if len(ring) > 100 else np.zeros(3)
+    return mid if mid.min() >= 20 and mid.max() <= 245 else None
 
 
 def _stretched(img):
@@ -149,11 +177,16 @@ def _tint(bgr, m):
 
 def _measure(bgr, px, py, r):
     px, py, r = float(px), float(py), float(r)                   # a numpy float would make the arrays below float64
-    img = cv2.GaussianBlur(bgr, (0, 0), 1.0).astype(np.float32)
+    reach = r * 1.3 + 8                                         # only this part of the picture matters
+    x0, y0 = max(0, int(px - reach)), max(0, int(py - reach))
+    part = bgr[y0:max(0, int(py + reach) + 1), x0:max(0, int(px + reach) + 1)]
+    if not part.size:
+        return None
+    img = cv2.GaussianBlur(part, (0, 0), 1.0).astype(np.float32)
     ang = np.linspace(0, 2 * np.pi, RAYS, endpoint=False, dtype=np.float32)[:, None]
     rad = np.arange(r * 0.72, r * 1.3, 0.25, dtype=np.float32)[None, :]
     mx, my = px + rad * np.cos(ang), py + rad * np.sin(ang)
-    prof = cv2.remap(img, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    prof = cv2.remap(img, mx - x0, my - y0, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
     step = 2                                                     # compare samples half a px either side
     grad = np.abs(prof[:, 2 * step:] - prof[:, :-2 * step]).max(axis=2)
     # The outermost clear edge, not the strongest: the raised rim makes a stronger one just inside.
@@ -189,6 +222,23 @@ def brightness(bgr, m):
     cv2.circle(mask, (round(m.px), round(m.py)), max(1, round(m.diameter_px * 0.45)), 255, -1)
     v = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)[mask > 0]
     return (float(v.mean()), float((v >= 250).mean())) if v.size else (0.0, 0.0)
+
+
+def sharpness(bgr, m):
+    """How much fine detail the coin shows, to compare photos of the same coin: variance of the Laplacian inside its rim.
+
+    Always at the same size and mean brightness, so neither the distance nor the exposure counts by itself.
+    """
+    side = 200
+    k = side / m.diameter_px
+    mat = np.float32([[k, 0, side / 2 - k * m.px], [0, k, side / 2 - k * m.py]])
+    if k < 1:                                                       # shrinking without this would invent detail
+        bgr = cv2.GaussianBlur(bgr, (0, 0), 0.5 / k)
+    grey = cv2.cvtColor(cv2.warpAffine(bgr, mat, (side, side), borderMode=cv2.BORDER_REPLICATE), cv2.COLOR_BGR2GRAY)
+    y, x = np.ogrid[:side, :side]
+    inside = np.hypot(x - side / 2, y - side / 2) < side * 0.43
+    grey = grey.astype(np.float32) * (128 / max(1.0, float(grey[inside].mean())))
+    return float(cv2.Laplacian(grey, cv2.CV_32F)[inside].var())
 
 
 def crop_jpeg(bgr, m, margin=1.15, quality=92):

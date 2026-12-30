@@ -71,12 +71,18 @@ def money(*coins):
 
 RESULT = {"n": 1, "time": "2026-12-30T14:31:07", "seconds": 13.2, "known": True, "label": "EUR 0.05", "confidence": 0.95,
           "error": None, "mm": 21.3, "distance_mm": 252, "px": 72, "picture": [1280, 720], "light": None, "why": None, "not_sharp": None,
-          "answers": [{"label": "EUR 0.05", "confidence": 0.95}] * 2}
+          "asked": True, "guess": None, "sharpness": 25.1, "nozzle_mm": 131.4,
+          "answers": [{"label": "EUR 0.05", "confidence": 0.95, "metal": "copper", "read": "5 EURO CENT"}] * 2}
 
 
 REFUSED = {"known": False, "why": "no coin in circulation has this value", "light": "dark",       # the longest of everything
            "not_sharp": "more than one coin there",
-           "answers": [{"label": "CHF 0.20 (out of use)", "confidence": 0.95}, {"label": "RUB 0.50 (out of use)", "confidence": 0.8}]}
+           "answers": [{"label": "CHF 0.20 (out of use)", "confidence": 0.95, "metal": "bimetal, silver centre", "read": "CONFOEDERATIO HELVETICA 20"},
+                       {"label": "RUB 0.50 (out of use)", "confidence": 0.8, "metal": "silver", "read": "W" * 80}]}
+NOT_MEASURED = {"known": False, "label": None, "guess": "PLN 5", "why": "diameter not measured: raise the arm", "mm": None,
+                "distance_mm": None, "light": "dark", "not_sharp": "more than one coin there",
+                "answers": [{"label": "PLN 5", "confidence": 0.93, "metal": "bimetal, yellow centre", "read": "5 ZŁOTYCH"}] * 2}
+PHOTO = {"asked": False, "known": False, "label": None, "answers": [], "seconds": 9.8}
 
 
 def tested(**change):
@@ -255,18 +261,42 @@ class ScreenTest(unittest.TestCase):
     def test_moves_only_while_held(self):
         self.make()
         self.ui.open("move")
-        jog = ("jog", {"out": 1})
-        b = self.key("Avanti")
-        self.press(b)
-        self.spin(0.35)
-        self.assertGreaterEqual(self.link.sent.count(jog), 3)   # repeated, or the machine stops the arm
-        self.release(b)
+        for speed, step in (("fine", 1), ("fast", 0)):
+            self.tap(self.find("speed-" + speed))
+            jog = ("jog", {"speed": speed, "out": 1})
+            b = self.key("Avanti")
+            self.link.sent.clear()
+            self.press(b)
+            self.spin(0.75)
+            self.assertEqual(self.link.sent.count(("nudge", {"out": 1})), step)
+            self.assertGreaterEqual(self.link.sent.count(jog), 3)   # repeated, or the machine stops the arm
+            self.release(b)
+            self.assertEqual(self.link.sent[-1], ("jog", {}))       # no waiting for the dead-man
         self.link.sent.clear()
         self.spin(0.25)
         self.assertEqual(self.link.sent, [])
 
+    def test_a_tap_at_the_fine_speed_is_one_step(self):
+        self.make()
+        self.ui.open("move")
+        self.spin()
+        self.assertEqual([self.find("speed-" + n).property("chosen") for n in ("fine", "fast")], [True, False])
+        for _ in range(2):
+            self.link.sent.clear()
+            self.press(self.key("Su"))
+            self.spin(0.12)
+            self.release(self.key("Su"))
+            self.assertEqual(self.link.sent, [("nudge", {"up": 1}), ("jog", {})])
+        self.tap(self.find("speed-fast"))
+        self.assertEqual([self.find("speed-" + n).property("chosen") for n in ("fine", "fast")], [False, True])
+        self.ui.open("count")
+        self.ui.open("move")
+        self.assertEqual(self.ui.view["speed"], "fast")
+        self.assertEqual(window.Screen(self.link, FakeHost()).speed, "fine")    # a new start is always fine
+
     def test_movement_ends_when_the_button_is_lost(self):
         self.make()
+        self.ui.setSpeed("fast")
 
         def slide_off():
             self.slide(QPointF(300, 300))
@@ -280,7 +310,7 @@ class ScreenTest(unittest.TestCase):
             self.spin()
             b = self.key("Avanti")
             self.press(b)
-            self.assertIn(("jog", {"out": 1}), self.link.sent, name)
+            self.assertIn(("jog", {"speed": "fast", "out": 1}), self.link.sent, name)
             lose()
             self.link.sent.clear()
             self.spin(0.25)
@@ -296,11 +326,11 @@ class ScreenTest(unittest.TestCase):
         one, two = self.middle(self.key("Avanti")).toPoint(), self.middle(self.find("stop")).toPoint()
         QTest.touchEvent(self.w, finger).press(0, one, self.w).commit()
         self.spin(0.15)
-        self.assertIn(("jog", {"out": 1}), self.link.sent)
+        self.assertIn(("nudge", {"out": 1}), self.link.sent)
         other = self.middle(self.key("Su")).toPoint()           # a second direction is ignored
         QTest.touchEvent(self.w, finger).stationary(0).press(1, other, self.w).commit()
         self.spin(0.15)
-        self.assertNotIn(("jog", {"up": 1}), self.link.sent)
+        self.assertFalse([c for c in self.link.sent if "up" in c[1]])
         QTest.touchEvent(self.w, finger).stationary(0).stationary(1).press(2, two, self.w).commit()
         self.assertEqual(self.link.sent[-1], ("stop", {}))
         self.spin(0.25)
@@ -326,13 +356,13 @@ class ScreenTest(unittest.TestCase):
             keys = [i for i in self.items() if i.property("sign") == sign and i.property("axis")]
             for b, axis in zip(keys, ("base", "shoulder", "elbow")):
                 self.press(b)
-                self.assertEqual(self.link.sent[-1], ("jog", {axis: way}))
+                self.assertEqual(self.link.sent[-1], ("nudge", {axis: way}))
                 self.release(b)
 
     def test_everything_sent_is_a_command_of_the_machine(self):
         qml = self.sources()
         sent = set(re.findall(r'ui\.send\("(\w+)"', qml)) | {a[3] for a in window.ASK.values()}
-        sent |= {"stop", "enable", "home", "start", "pause", "resume", "jog", "language"}
+        sent |= {"stop", "enable", "home", "start", "pause", "resume", "jog", "nudge", "language"}
         self.assertGreater(len(sent), 14)
         for do in sent:
             self.assertTrue(hasattr(machine.Machine, "_do_" + do), do)
@@ -762,7 +792,7 @@ class ScreenTest(unittest.TestCase):
              "name": "reject_mm", "old": [-262.1, 262.2, 120.3], "new": [262.0, -262.0, 120.0], "joint": "shoulder", "changes": 123,
              "mode": "colour 640x480@6 (USB2)", "way": ["Out", "Left", "Down"], "what": "USD 0.25", "attempt": 3, "number": 160,
              "site": "ecb", "temp": 85, "free": 0.9, "ip": "192.168.178.123", "last": "2026-12-30T14:31:07.000+01:00", "lost": 1234,
-             "version": "ba4cda3", "px": 108, "mm": 25.7}
+             "version": "ba4cda3", "px": 108, "mm": 25.7, "sharp": 25.1}
         for size in SIZES:
             self.make(size)
             for code in events.EVENTS:
@@ -802,7 +832,11 @@ class ScreenTest(unittest.TestCase):
                              ("longest", {"label": "CHF 0.20 (out of use)", "picture": [1920, 1080], "px": 108}),
                              ("unknown", {"known": False, "mm": None, "distance_mm": None, "light": "dark", "why": "the answers are not sure",
                                           "answers": [None, None]}),
-                             ("refused", REFUSED), ("not sharp", {"not_sharp": "the edge is not clear", "light": "dark"}),
+                             ("refused", REFUSED), ("not measured", NOT_MEASURED), ("photo", PHOTO),
+                             ("not measured, old", {**NOT_MEASURED, "guess": "CHF 0.20 (out of use)"}),
+                             ("photo, not homed", {**PHOTO, "nozzle_mm": None, "mm": None, "distance_mm": None}),
+                             ("described", {"known": False, "why": "the answers are not sure",
+                                            "answers": [{"label": None, "metal": "bimetal, yellow centre", "read": "5"}, None]}), ("not sharp", {"not_sharp": "the edge is not clear", "light": "dark"}),
                              ("no key", {"known": False, "error": "no recognition key: save it in secrets/deepseek.key",
                                          "light": "dark"}),
                              ("offline", {"known": False, "error": "recognition service not reachable (URLError)"})):
@@ -913,22 +947,39 @@ class ScreenTest(unittest.TestCase):
         self.ui.open("test")
         self.update(test=tested(known=False, label=None, why="no coin in circulation has this value",
                                 not_sharp="the edge is not clear",
-                                answers=[{"label": "EUR 5", "confidence": 0.8}, {"label": "PLN 5", "confidence": 0.91}]))
+                                answers=[{"label": "EUR 5", "confidence": 0.8, "metal": "bimetal, yellow centre", "read": "5 EURO"},
+                                         {"label": "PLN 5", "confidence": 0.91, "metal": "silver", "read": ""}]))
         self.assertEqual(self.shown("answer"), "Non riconosciuta")
         self.assertEqual(self.shown("why"), "Non esiste una moneta di questo valore")
-        self.assertEqual(self.shown("said"), "Risposte: EUR 5 (80%); PLN 5 (91%)")
+        self.assertEqual(self.shown("said"), "EUR 5 (80%), centro giallo, “5 EURO”\nPLN 5 (91%), argento")
         self.assertEqual(self.shown("blurred"), "Foto non nitida: il bordo non è chiaro")
         self.update(test=tested(n=2, known=False, why="the answers are not sure", answers=[None, None]))
         self.assertEqual(self.shown("why"), "Le risposte non sono sicure")
-        self.assertEqual(self.shown("said"), "Risposte: non lo so; non lo so")
+        self.assertEqual(self.shown("said"), "non lo so\nnon lo so")
         self.update(test=tested(n=3))
         self.assertEqual((self.shown("why"), self.shown("blurred")), (None, None))
+        self.assertEqual(self.shown("said"), "\n".join(["EUR 0,05 (95%), rame, “5 EURO CENT”"] * 2))
+        self.update(test=tested(**{**NOT_MEASURED, "n": 4}))
+        self.assertEqual((self.shown("answer"), self.shown("why")), ("Non contata: PLN 5", "Diametro non misurato: alza il braccio"))
+
+    def test_only_the_photo(self):
+        self.make()
+        self.ui.open("test")
+        self.spin()
+        self.tap(self.key("Solo foto"))
+        self.assertEqual(self.link.sent, [("photo_coin", {})])
+        self.update(test=tested(**PHOTO))
+        self.assertEqual((self.shown("answer"), self.find("said"), self.find("why")), ("Solo foto", None, None))
+        rows = [i.property("text") for i in self.items() if i.objectName() == "testRow"]
+        self.assertEqual((rows[0], rows[4]), ("25,1", "131,4 mm"))
 
     def test_the_longest_refusal_stays_above_the_buttons(self):
         for size in SIZES:
             self.make(size)
             self.ui.open("test")
             self.update(test=tested(**REFUSED))
+            self.assertLessEqual(self.box(self.find("light"))[3], self.box(self.find("stop"))[1] + 1, size)
+            self.update(test=tested(**NOT_MEASURED))
             self.assertLessEqual(self.box(self.find("light"))[3], self.box(self.find("stop"))[1] + 1, size)
 
     def test_going_closer_says_that_the_arm_moves(self):

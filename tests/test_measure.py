@@ -1,10 +1,11 @@
 import math
+import os
 import unittest
 
 try:
     import cv2
     import numpy as np
-    from moneysort.measure import CROP_PX, crop_jpeg, locate, measure
+    from moneysort.measure import CROP_PX, balance, crop_jpeg, locate, measure, sharpness
 except ImportError:
     cv2 = None
 
@@ -108,6 +109,40 @@ class LocateTest(unittest.TestCase):
         self.assertEqual((found.coin, found.why), (None, "the edge is not clear"))
         a = draw(400, [self.HOME])
         self.assertEqual(locate(a, 900, 900, 50, a, measure(a, 200, 200, 50)).why, "the coin is outside it")
+
+    def test_the_real_coin_that_was_refused(self):
+        """5 zloty with a lamp from the side: the shadow was measured with it, and the sharp picture came out greenish."""
+        normal, still = (cv2.imread(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pictures", f"pln5-{n}.jpg"))
+                         for n in ("normal", "still"))
+        true = 145.6, 146.5, 56.5
+        for start in ((138.6, 137.8, 57.2), (145, 146, 50), (140, 140, 62)):              # the first is what Hough found
+            m = measure(normal, *start)
+            self.assertLess(math.hypot(m.px - true[0], m.py - true[1]), 1.5, start)
+            self.assertAlmostEqual(m.diameter_px / 2, true[2], delta=1)
+        for expected in ((212.2, 208.2, 87.7), (219.6, 219.9, 84.7)):                      # as predicted then, and as now
+            fixed, factors = balance(still, *expected, normal, m)
+            self.assertTrue(factors[0] > 1.1 > 0.95 > factors[1], factors)
+            for picture in (still, fixed):
+                found = locate(picture, *expected, normal, m)
+                self.assertIsNotNone(found.coin, found)
+                self.assertLess(math.hypot(found.coin.px - 219.6, found.coin.py - 219.9), 2)
+
+    def test_colours_and_sharpness(self):
+        a = draw(400, [self.HOME])
+        b = cv2.resize(a, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+        was = measure(a, 200, 200, 50)
+        green = (b * np.float32([0.85, 1.15, 1.0])).clip(0, 255).astype(np.uint8)
+        fixed, _ = balance(green, 400.5, 400.5, was.diameter_px, a, was)
+        self.assertLess(np.abs(fixed.reshape(-1, 3).mean(0) / b.reshape(-1, 3).mean(0) - fixed.mean() / b.mean()).max(), 0.02)
+        burnt = np.full_like(b, 255)
+        self.assertEqual(balance(burnt, 400.5, 400.5, 100, a, was)[1], None)
+        plain = draw(400, [self.HOME], noise=0)
+        cv2.putText(plain, "5", (185, 215), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (20, 60, 70), 3, cv2.LINE_AA)
+        m = measure(plain, 200, 200, 50)
+        s = [sharpness(cv2.GaussianBlur(plain, (0, 0), k) if k else plain, m) for k in (0, 1, 2, 4)]
+        self.assertEqual(s, sorted(s, reverse=True))
+        self.assertGreater(s[0], 3 * s[2])
+        self.assertAlmostEqual(sharpness((plain * 0.6).astype(np.uint8), m) / s[0], 1, delta=0.1)         # darker is not blurred
 
     def test_a_shadow_on_one_side(self):
         img = np.full((300, 300, 3), 150, np.uint8)

@@ -29,11 +29,12 @@ Item {
     }
     Column {
         x: panel.keys; y: Look.p(80); width: parent.width - x - Look.margin
-        spacing: Look.gap
-        Key { width: parent.width; height: Look.p(79); text: r.shown ? v.words.testAgain : v.words.test; on: r.can; onClicked: ui.send("test_coin") }
-        Key { width: parent.width; height: Look.p(79); text: v.words.approach; on: r.canApproach; onClicked: ui.send("approach") }
-        Label { objectName: "approachNote"; width: parent.width; height: Look.p(82); text: r.approachNote; font.pixelSize: Look.f(24); font.bold: true; wrapMode: Text.Wrap }
-        Key { width: parent.width; height: Look.p(80); text: v.words.back; onClicked: ui.back() }
+        spacing: Look.p(6)
+        Key { width: parent.width; height: Look.p(65); text: r.shown ? v.words.testAgain : v.words.test; on: r.can; onClicked: ui.send("test_coin") }
+        Key { width: parent.width; height: Look.p(65); text: v.words.photoOnly; on: r.can; onClicked: ui.send("photo_coin") }
+        Key { width: parent.width; height: Look.p(65); text: v.words.approach; on: r.canApproach; onClicked: ui.send("approach") }
+        Label { objectName: "approachNote"; width: parent.width; height: Look.p(66); text: r.approachNote; font.pixelSize: Look.f(24); font.bold: true; wrapMode: Text.Wrap }
+        Key { width: parent.width; height: Look.p(65); text: v.words.back; onClicked: ui.back() }
     }
     Column {
         x: Look.margin; y: Look.p(436); width: parent.width - 2 * x

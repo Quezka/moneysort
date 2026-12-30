@@ -86,7 +86,15 @@ class DeepSeekTest(unittest.TestCase):
     def test_an_unsure_answer_is_passed_on_to_be_judged(self):
         c = self.ask(200, answer('{"known":true,"currency":"USD","amount":"0.25","in_use":true,"confidence":0.3}'))
         self.assertEqual((c.key, c.confidence), ("USD:0.25", 0.3))
-        self.assertIn("must be readable", Fake.seen[1]["messages"][0]["content"])
+
+    def test_it_is_told_to_describe_first(self):
+        text = '{"metal":"bimetal, yellow centre","read":"5","known":false}'
+        no = self.ask(200, answer(text))
+        self.assertEqual((bool(no), no.metal, no.read), (False, "bimetal, yellow centre", "5"))
+        said, body = Fake.seen[1]["messages"][0]["content"], Fake.seen[1]
+        self.assertTrue(said.index('"metal"') < said.index('"read"') < said.index('"known"'))
+        self.assertIn("readable", said)
+        self.assertEqual(body["max_tokens"], 400)
 
     def test_errors_a_person_must_fix(self):
         for code in (400, 401, 402, 422):

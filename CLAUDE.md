@@ -26,7 +26,8 @@ The repo is the single source of truth:
 - **New** = `python3 -m moneysort` (service `moneysort`): `machine.py` (process that owns arm, camera and pump),
   `job.py` (counting cycle: every coin of the pile goes to ONE taught place, no sorting), `rates.py` (value in euro: ECB,
   then Bank of Italy, once a day, or typed in; exact decimals), `screen/` (Qt touchscreen), `recognise.py` (DeepSeek; every coin is asked twice,
-  `domain/coins.judge` believes only two equal, sure answers that fit `domain/circulation.py`, the table of real coins and diameters), `sim.py` (pretend hardware, `--sim`).
+  `domain/coins.judge` believes only two equal, sure answers that fit `domain/circulation.py`, the table of real coins, diameters and metals;
+  without a measured diameter nothing is counted), `sim.py` (pretend hardware, `--sim`).
   `events.py` = event log in `data/events/` (a JSON line per event, table `EVENTS` = every code; `add()` never blocks), `watch.py` = state
   changes, the arm's log messages and the Pi turned into events, `screen/journal.py` = the page Registro. New event: a line in `EVENTS` and its Italian in `screen/text.py`.
   Settings, counts, rates and photos in `data/`, key in `secrets/` (both git-ignored; never print the key).
@@ -72,6 +73,7 @@ the documented CLI paths don't change).
   - `ArmController.jog` — hold-to-move with a dead-man (`POST /jog`, ~0.25 s TTL): a
     jog thread feeds 40 ms step slices (`Stepper.queue_slice`) so motion is
     continuous and stops by itself if heartbeats stop. Joint (deg/s) or cartesian (mm/s).
+    The new program adds `ramp_s` (softer, even steps when slow) and `nudge` (a tap = one fixed small move); armd uses neither.
   - `controller.py` (`ArmController`) — serializes motion (one move at a time),
     latched e-stop, assembles `status()`.
 - **`interface/`** — delivery:

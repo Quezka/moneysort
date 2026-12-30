@@ -16,7 +16,7 @@ try:
 
     from moneysort import machine as mod
     from moneysort import sim, trial
-    from moneysort.domain import kinematics
+    from moneysort.domain import circulation, kinematics
     from moneysort.domain.coins import CoinId
     from moneysort.domain.kinematics import Point
     from moneysort.events import read
@@ -87,6 +87,36 @@ class TrialTest(Base):
         self.make(("EUR:2", "USD:0.01", "RUB:5"))
         self.rig.coins[1].x, self.rig.coins[1].y = 385, 0       # under the lens
         self.assertEqual(self.do("test_coin")["test"]["result"]["label"], "USD 0.01")
+
+    def test_without_a_distance_the_answer_is_shown_but_not_counted(self):
+        self.make()
+        self.lower(140)
+        r = self.do("test_coin")["test"]["result"]
+        self.assertEqual((r["known"], r["label"], r["guess"], r["why"]),
+                         (False, None, r["answers"][0]["label"], "diameter not measured: raise the arm"))
+        self.assertEqual((r["mm"], r["distance_mm"], [a["metal"] for a in r["answers"]]), (None, None, ["bimetal, yellow centre"] * 2))
+        self.assertEqual(self.codes()[-2], "test_unrecognised")
+
+    def test_only_the_photo(self):
+        self.make()
+        self.rec.identify = mock.Mock(side_effect=AssertionError("asked"))
+        self.m.trial._ask = mock.Mock(side_effect=AssertionError("asked"))
+        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("sent")) as net:
+            r = self.do("photo_coin")["test"]["result"]
+            time.sleep(0.1)
+        self.assertEqual((net.called, self.rec.identify.called, self.m.trial._ask.called), (False, False, False))
+        self.assertEqual((r["asked"], r["answers"], r["known"], r["why"], r["error"], r["us_cents"]), (False, [], False, None, None, None))
+        self.assertEqual((r["picture"], r["sharp"]), ([1280, 720], True))
+        self.assertAlmostEqual(r["mm"], 25.75, delta=0.8)
+        self.assertAlmostEqual(r["nozzle_mm"], self.rig.arm.tip().z, delta=0.1)
+        self.assertGreater(r["sharpness"], 1)
+        names = sorted(os.listdir(os.path.join(self.dir, "tests")))
+        self.assertEqual([n[20:] for n in names], ["data.json", "full.jpg", "sent.jpg"])
+        with open(os.path.join(self.dir, "tests", names[0])) as f:
+            self.assertEqual({k: v for k, v in r.items() if k != "n"}, json.load(f))
+        self.assertEqual([c for c in self.codes() if "test" in c or "photo" in c], ["op_photo_coin", "testing_start", "test_photo", "testing_done"])
+        self.rig.arm.homed = set()                              # the height means nothing then
+        self.assertIsNone(self.do("photo_coin")["test"]["result"]["nozzle_mm"])
 
     def test_too_near_for_the_depth(self):
         for lens in (190, 150, 110):
@@ -191,9 +221,11 @@ class Says:
         return a
 
 
-def says(label, confidence=0.95, in_use=True):
+def says(label, confidence=0.95, in_use=True, metal=None, read="ABC"):
     currency, amount = label.split()
-    return CoinId(currency, Decimal(amount), "", confidence, in_use)
+    kind = circulation.COINS.get(currency, {}).get(amount, ((0, "S"),))[0][1][0]
+    return CoinId(currency, Decimal(amount), "", confidence, in_use,
+                  metal or {"C": "copper", "Y": "yellow", "S": "silver", "B": "bimetal"}[kind], read)
 
 
 class TwiceTest(Base):
@@ -208,6 +240,7 @@ class TwiceTest(Base):
                              ((says("EUR 2"), says("EUR 1")), "the two answers differ"),
                              ((says("GBP 2"), says("GBP 2", in_use=False)), "the two answers differ"),
                              ((says("EUR 2"), says("EUR 2", 0.5)), "the answers are not sure"),
+                             ((says("EUR 2"), says("EUR 2", metal="silver")), "the metal does not fit this coin"),
                              ((says("EUR 2"), None), "the answers are not sure"), ((None, None), "the answers are not sure")):
             with self.subTest(why=why, answers=answers):
                 r = self.ask(*answers)

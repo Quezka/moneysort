@@ -31,7 +31,7 @@ from moneysort.domain import centering, eye, kinematics
 from moneysort.domain.coins import judge
 from moneysort.domain.kinematics import JointAngles, Point
 from moneysort.events import Silent
-from moneysort.measure import Measured, crop_jpeg, locate, measure
+from moneysort.measure import Measured, balance, crop_jpeg, locate, measure
 from moneysort.recognise import Offline, Refused
 
 log = logging.getLogger("moneysort.job")
@@ -85,6 +85,7 @@ class Shot(NamedTuple):
     picture: object              # the whole picture the close-up was cut from (BGR)
     seen: Measured               # the coin in it
     refused: NotSharp | None     # why this is not the high-resolution picture; None = it is
+    colours: list | None = None  # what its blue, green and red were multiplied by, to undo a wrong white balance
 
 
 class CoinJob:
@@ -489,25 +490,26 @@ class CoinJob:
         m, (img, fx) = shots[0]
         mm = statistics.median(s[0].diameter_px for s in shots) * coin["depth_m"] * 1000 / fx or None
         coin = {**coin, "px": m.px, "py": m.py, "r": m.diameter_px / 2}
-        refused = self._sharp(coin, img, m)
+        colours, refused = None, self._sharp(coin, img, m)
         if not isinstance(refused, NotSharp):
-            (img, m), refused = refused, None
-        return Shot(coin, crop_jpeg(img, m), mm, img, m, refused)
+            (img, m, colours), refused = refused, None
+        return Shot(coin, crop_jpeg(img, m), mm, img, m, refused, colours)
 
     def _sharp(self, coin, before, was):
-        """(high-resolution picture, the coin measured in it), or NotSharp. `was` = the coin in the normal picture `before`."""
+        """(high-resolution picture, the coin measured in it, colour factors), or NotSharp. `was` = the coin in the normal picture `before`."""
         s = self.cam.still(coin["px"], coin["py"], coin["r"], self._stop.is_set)
         self._check()
         if s is None:
             return NotSharp("no large picture")
-        img, *at = s
+        raw, *at = s
+        img, colours = balance(raw, *at, before, was)
         found = locate(img, *at, before, was)
         if found.coin:
-            return img, found.coin
+            return img, found.coin, colours
         near = found.nearest and (found.nearest.px, found.nearest.py, found.nearest.diameter_px / 2)
         log.warning("sharp picture not used, %s: %dx%d, expected (%.0f, %.0f) r %.0f, found %s", found.why, img.shape[1],
                     img.shape[0], *at, "(%.0f, %.0f) r %.0f" % near if near else "nothing")
-        return NotSharp(found.why, img, tuple(at), near)
+        return NotSharp(found.why, raw, tuple(at), near)
 
     # --- asking -------------------------------------------------------------
     def _ask(self, jpeg, mm, n=0):

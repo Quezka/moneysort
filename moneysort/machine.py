@@ -28,12 +28,14 @@ log = logging.getLogger("moneysort.machine")
 
 STATE_S, PICTURE_S = 0.2, 0.15
 QUIET_S = 5.0                # the screen sends something every second; after this long it is frozen
-JOG_MM_S = 80.0
+# Moving by hand: (nozzle mm/s, base deg/s, shoulder and elbow deg/s, seconds to full speed and back)
+SPEEDS = {"fine": (12.0, 2.0, 1.5, 0.2), "fast": (50.0, 10.0, 5.0, 0.3)}
+NUDGE_MM, NUDGE_DEG = 1.0, 0.2      # what a short tap moves at the fine speed
 PRESSED = {     # commands that are a button, by the name on it; the others are noted by what they change
     "enable": "Motors on", "home": "Home", "start": "Start", "pause": "Pause", "resume": "Resume",
     "go_look": "Go above the pile", "go_drop": "Go to the drop place", "save_drop": "Save this place",
     "calibrate_look": "Look at the coin", "calibrate_touch": "Save the touch", "pump": "Test the pump",
-    "test_coin": "Test the coin", "approach": "Go closer",
+    "test_coin": "Test the coin", "photo_coin": "Photo only", "approach": "Go closer",
     "new_count": "New count", "reboot": "Restart", "poweroff": "Power off",
 }
 
@@ -59,7 +61,8 @@ class Machine:
         self._closing = threading.Event()
         self.recogniser = recogniser or DeepSeek()
         self.job = CoinJob(rig, self.set, self.tally, self.recogniser, photos, self.events)
-        self.trial = Trial(rig.camera, self.set, self.recogniser, os.path.join(folder, "tests"), self.events)
+        self.trial = Trial(rig.camera, self.set, self.recogniser, os.path.join(folder, "tests"), self.events,
+                           self._nozzle_height)
         self._system = system or (lambda what: subprocess.Popen(["sudo", "-n", "systemctl", what]))
         self._task, self._task_name = None, None
         self._seen = None                       # the coin observed in calibration step 1
@@ -157,16 +160,43 @@ class Machine:
     def _do_home(self):
         self._background("homing", self.arm.home, "the arm is home")
 
-    def _do_jog(self, out=0.0, side=0.0, up=0.0, base=0.0, shoulder=0.0, elbow=0.0):
-        """Hold to move: the arm stops by itself unless this is repeated. Speeds from -1 to 1."""
-        self._free()
-        v = [max(-1.0, min(1.0, float(x))) for x in (out, side, up, base, shoulder, elbow)]
-        if any(v[:3]):
-            self.arm.jog(cart=[x * JOG_MM_S for x in v[:3]], arm_frame=True)
-        else:
-            self.arm.jog(rates={"z": v[3] * 15, "y": v[4] * 8, "x": v[5] * 8})
+    @staticmethod
+    def _hand_way(axes, names=("out", "side", "up", "base", "shoulder", "elbow")):
+        """Six numbers from -1 to 1, one for each way to move by hand."""
+        if not set(axes) <= set(names):
+            raise ValueError(axes)
+        return [max(-1.0, min(1.0, float(axes.get(n, 0.0)))) for n in names]
+
+    def _hand_moves(self, v):
         names = (("Out", "In"), ("Left", "Right"), ("Up", "Down"), ("Base",) * 2, ("Shoulder",) * 2, ("Elbow",) * 2)
         self.watch.hand([n[x < 0] for x, n in zip(v, names) if x])
+
+    def _do_jog(self, speed="fine", **axes):
+        """Hold to move: the arm stops by itself unless this is repeated. Speeds from -1 to 1; all 0 = stop now."""
+        v = self._hand_way(axes)
+        mm, base, joint, ramp = SPEEDS[speed]
+        if not any(v):
+            if not self.busy and not self.arm.status()["estopped"]:
+                self.arm.jog()
+            return
+        self._free()
+        if self.arm.nudging:                    # the finger stayed down after a tap: it goes on in a moment
+            return
+        if any(v[:3]):
+            self.arm.jog(cart=[x * mm for x in v[:3]], arm_frame=True, ramp_s=ramp)
+        else:
+            self.arm.jog(rates={"z": v[3] * base, "y": v[4] * joint, "x": v[5] * joint}, ramp_s=ramp)
+        self._hand_moves(v)
+
+    def _do_nudge(self, **axes):
+        """A short tap: one small move, always the same."""
+        v = self._hand_way(axes)
+        self._free()
+        if any(v[:3]):
+            self.arm.nudge(cart=[x * NUDGE_MM for x in v[:3]], arm_frame=True)
+        else:
+            self.arm.nudge(rates={k: x * NUDGE_DEG for k, x in zip("zyx", v[3:])})
+        self._hand_moves(v)
 
     def _tip(self):
         j = self.arm.status()["joints"]
@@ -238,11 +268,18 @@ class Machine:
         if not self.rig.camera.ok:
             raise Refusal(f"camera not ready: {self.rig.camera.error}")
 
-    def _do_test_coin(self):
+    def _nozzle_height(self):
+        return self._tip().z if {"x", "y"} <= set(self.arm.status()["homed"]) else None
+
+    def _do_test_coin(self, ask=True):
         """Photograph the coin under the camera and ask what it is. Moves nothing, counts nothing."""
         self._can_look()
         self.trial.ready()
-        self._background("testing", self.trial.run, moves=False)
+        self._background("testing", lambda: self.trial.run(ask), moves=False)
+
+    def _do_photo_coin(self):
+        """The same photo and figures, but nothing is asked: no request leaves the machine."""
+        self._do_test_coin(ask=False)
 
     def _do_approach(self):
         """One move: above the coin nearest the middle, down to the photo distance."""

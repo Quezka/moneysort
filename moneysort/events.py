@@ -58,7 +58,7 @@ EVENTS = {
     "op_stop": ("warning", "operator", "STOP pressed"),
     **{"op_" + name: ("info", "operator", PRESSED) for name in (
         "enable", "home", "start", "pause", "resume", "go_look", "go_drop", "save_drop", "calibrate_look",
-        "calibrate_touch", "test_coin", "approach", "pump", "new_count", "reboot", "poweroff")},
+        "calibrate_touch", "test_coin", "photo_coin", "approach", "pump", "new_count", "reboot", "poweroff")},
     "setting": ("info", "operator", "{name}: {new}[, before {old}]"),
     "count_cleared": ("info", "operator", "count cleared: there were {coins} coins and {unknown} not recognised"),
     "refused": ("warning", "operator", "not done: {why}"),
@@ -86,6 +86,7 @@ EVENTS = {
                         "coin test: {currency} {value}, {confidence}% sure, {px} px[, {mm} mm][, {cents} US cents]"),
     "test_unrecognised": ("warning", "recognition",
                           "coin test: not recognised[, {why}], {px} px[, {mm} mm][, {cents} US cents]"),
+    "test_photo": ("info", "camera", "photo only: {px} px, sharpness {sharp}[, {mm} mm]"),
     "test_unanswered": ("warning", "recognition", "coin test: no answer, {px} px[, {mm} mm], {why}"),
     "hand_start": ("info", "arm", "hand move started: {way}"),
     "hand_end": ("info", "arm", "hand move ended after {seconds} s: {way}"),

@@ -128,16 +128,19 @@ class Arm:
         steps = self._clamp_steps(name, int(steps))
         self.motors[name].move(steps, max_pps=max_pps)
 
-    def jog_slice(self, steps, dt):
+    def jog_slice(self, steps, dt, pps=None):
         """Queue one jog slice per axis ({axis: signed steps}) to play over `dt` s.
 
         Soft limits apply (same clamp as move). Returns the steps actually queued,
-        so the caller can see an axis that hit its limit."""
+        so the caller can see an axis that hit its limit. `pps`: {axis: exact speed}, see queue_slice."""
         done = {}
         for name, n in steps.items():
             n = self._clamp_steps(name, int(n), quiet=True)     # 25 Hz: the loop logs transitions
             done[name] = n
-            self.motors[name].queue_slice(n, dt)
+            if pps and name in pps:
+                self.motors[name].queue_slice(n, dt, pps[name])
+            else:
+                self.motors[name].queue_slice(n, dt)
         return done
 
     def move_degrees(self, name, degrees, max_pps=None):

@@ -14,6 +14,9 @@ from moneysort.domain import circulation
 
 MIN_CONFIDENCE = 0.8
 MAX_AMOUNT = Decimal(100000)
+METALS = ("copper", "yellow", "silver", "bimetal, yellow centre", "bimetal, silver centre", "bimetal")
+NOT_MEASURED = "diameter not measured: raise the arm"
+READ_MAX = 80
 OLD = ":old"                 # ends the key of a coin that is no longer money
 
 
@@ -24,6 +27,8 @@ class CoinId:
     country: str = ""    # as printed on the coin; informative only
     confidence: float = 1.0
     in_use: bool = True  # False = withdrawn: it has a face value, but cannot be exchanged
+    metal: str = ""      # one of METALS, "" = not said
+    read: str = ""       # the letters and digits it says it can read
 
     @property
     def key(self):
@@ -35,29 +40,50 @@ class CoinId:
         return label(self.key)
 
 
+@dataclass(frozen=True)
+class NoCoin:
+    """The recogniser does not know the coin, but said what it looks like. Counts as "no answer": it is false."""
+    metal: str = ""
+    read: str = ""
+
+    def __bool__(self):
+        return False
+
+
 class Verdict(NamedTuple):
-    who: CoinId | None           # the coin, None = not recognised
-    answers: tuple               # what the recogniser said, before any doubt; None = it does not know
+    who: CoinId | None           # the coin, None = do not count it
+    answers: tuple               # what the recogniser said, before any doubt; None or NoCoin = it does not know
     why: str | None = None       # the rule that refused them
     cents: float | None = None   # what the questions cost, US cents
+    guess: CoinId | None = None  # it may be this one, but it was not measured: to be shown, never counted
 
 
 def judge(answers, mm=None, cents=None):
-    """Believe the answers only if all are sure and the same, and there is such a coin, of the measured diameter (mm)."""
+    """Believe the answers only if all are sure and the same, and there is such a coin, of that metal and diameter (mm).
+
+    Without a measured diameter nothing is believed: from a blurred photo the same wrong answer comes twice, very sure.
+    """
     answers = tuple(answers)
     first, why = answers[0], None
-    if len({a and a.key for a in answers}) > 1 and None not in answers:
+    if all(answers) and len({a.key for a in answers}) > 1:
         why = "the two answers differ"
-    elif None in answers or min(a.confidence for a in answers) < MIN_CONFIDENCE:
+    elif not all(answers) or min(a.confidence for a in answers) < MIN_CONFIDENCE:
         why = "the answers are not sure"
     elif first.in_use:                          # what was withdrawn is not in the table
         if circulation.exists(first.currency, first.amount) is False:
             why = "no coin in circulation has this value"
         elif mm and not circulation.fits(first.currency, first.amount, mm):
             why = "the diameter does not fit this coin"
+        elif not all(circulation.metal_fits(first.currency, first.amount, a.metal, mm) for a in answers if a.metal):
+            why = "the metal does not fit this coin"
+        elif circulation.exists(first.currency, first.amount) and not all(a.metal for a in answers):
+            why = "the answers are not sure"
     if why:
         return Verdict(None, answers, why, cents)
-    return Verdict(min(answers, key=lambda a: a.confidence), answers, None, cents)
+    who = min(answers, key=lambda a: a.confidence)
+    if not mm:
+        return Verdict(None, answers, NOT_MEASURED, cents, who)
+    return Verdict(who, answers, None, cents)
 
 
 def split_key(key):
@@ -79,13 +105,29 @@ def format_amount(amount):
     return format(d if -d.as_tuple().exponent >= 2 else d.quantize(Decimal("0.01")), "f")
 
 
+def _metal(said):
+    """What it said -> one of METALS, or "" (not said)."""
+    said = said.lower() if isinstance(said, str) else ""
+    if "metal" in said:                          # "bimetal", "bimetallic", "two metals"
+        return next((m for m in METALS if m.startswith("bimetal, ") and m[9:] in said.replace("center", "centre")), "bimetal")
+    return said if said in METALS else ""
+
+
 def parse_answer(text, min_confidence=MIN_CONFIDENCE):
-    """The recogniser's JSON -> CoinId, or None for unknown / unsure / malformed."""
+    """The recogniser's JSON -> CoinId; NoCoin or None for unknown / unsure / malformed."""
     try:
         d = json.loads(text)
     except (TypeError, ValueError):
         return None
-    if not isinstance(d, dict) or d.get("known") is not True:
+    if not isinstance(d, dict):
+        return None
+    read = d.get("read")
+    looks = _metal(d.get("metal")), " ".join(read.split())[:READ_MAX] if isinstance(read, str) else ""
+    return _coin(d, min_confidence, *looks) or (NoCoin(*looks) if any(looks) else None)
+
+
+def _coin(d, min_confidence, metal, read):
+    if d.get("known") is not True:
         return None
     currency, conf = d.get("currency"), d.get("confidence")
     if not isinstance(currency, str) or not re.fullmatch(r"[A-Z]{3}", currency):
@@ -104,4 +146,5 @@ def parse_answer(text, min_confidence=MIN_CONFIDENCE):
     if not isinstance(d.get("in_use"), bool):
         return None
     country = d.get("country")
-    return CoinId(currency, amount, country[:40] if isinstance(country, str) else "", float(conf), d["in_use"])
+    return CoinId(currency, amount, country[:40] if isinstance(country, str) else "", float(conf), d["in_use"],
+                  metal, read)

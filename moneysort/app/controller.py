@@ -21,6 +21,9 @@ JOG_ACCEL = 50000.0      # pps per second (gentle: 0 -> 8000 pps in ~0.16 s). No
                          # floor: the planner's ramp starts at 400 pps and is 5x harsher than this
 JOG_MAX_PPS = 8000.0     # same ceiling the old step-jog used
 JOG_TTL = 0.25           # dead-man: motion stops this long after the last /jog
+JOG_LEAD_SLOW = 0.03     # the same as JOG_LEAD for jogs with `ramp_s`: at slow speeds steps are far apart
+NUDGE_SLICES = 5         # a nudge takes this many slices (0.2 s)
+NUDGES = 3               # taps waiting at most
 
 
 class ArmController:
@@ -37,6 +40,9 @@ class ArmController:
         self._jog_arm_frame = False          # True: cart is (radial, tangential, up), not base X/Y/Z
         self._jog_deadline = 0.0
         self._jog_thread = None
+        self._jog_ramp = None                # seconds to full speed and back; None = JOG_ACCEL
+        self._nudges = []                    # small fixed moves still to do: {axis: steps}
+        self._nudge_thread, self._nudge_open = None, False     # open: the thread still takes what is added
         self.last_error = None               # (hh:mm:ss, what, message) of the latest failure
 
     def note_error(self, what, msg):
@@ -140,7 +146,7 @@ class ArmController:
                   f"move_to ({point.x:.0f},{point.y:.0f},{point.z:.0f})")
 
     # --- continuous jog (dead-man) -----------------------------------------
-    def jog(self, rates=None, cart=None, ttl=None, arm_frame=False):
+    def jog(self, rates=None, cart=None, ttl=None, arm_frame=False, ramp_s=None):
         """Hold-to-move. Set the target velocity; send again before `ttl` runs out.
 
         rates: {axis: deg/s} in joint mode, or cart: (vx, vy, vz) mm/s for the tool
@@ -148,7 +154,8 @@ class ArmController:
         up) relative to where the arm points, so "sideways" always swings the base.
         Empty/zero stops (with a short ramp-down). If no
         new jog arrives within ttl the arm decelerates to rest by itself, so a
-        dropped connection or a released key can never leave it running."""
+        dropped connection or a released key can never leave it running.
+        ramp_s: seconds from rest to full speed and back, all axes together, with evenly spaced steps also when slow."""
         if self.estopped:
             raise RuntimeError("e-stopped: re-enable before moving")
         rates = {a: float(v) for a, v in (rates or {}).items() if a in self.arm.motors and v}
@@ -157,6 +164,8 @@ class ArmController:
             raise RuntimeError("home x & y before cartesian jog (need a position reference)")
         with self._jog_lock:
             self._jog_rates, self._jog_cart, self._jog_arm_frame = rates, cart, bool(arm_frame)
+            if rates or cart:                    # an order to stop keeps the ramp of the move it ends
+                self._jog_ramp = ramp_s
             self._jog_deadline = time.monotonic() + (JOG_TTL if ttl is None else min(float(ttl), 1.0))
             if not (rates or cart):
                 self._jog_deadline = 0.0
@@ -190,12 +199,90 @@ class ArmController:
             sps = {a: v * JOG_MAX_PPS / peak for a, v in sps.items()}
         return sps
 
+    @property
+    def nudging(self):
+        return self._nudge_thread is not None and self._nudge_thread.is_alive()
+
+    def nudge(self, rates=None, cart=None, arm_frame=False):
+        """One small fixed move that ends by itself: rates {axis: degrees}, or cart (mm) as in jog(). Returns at once.
+
+        Its length does not depend on how long a finger stays. Limits and e-stop as for a jog."""
+        if self.estopped:
+            raise RuntimeError("e-stopped: re-enable before moving")
+        if cart and any(cart):
+            if not {"x", "y"} <= self.arm.homed:
+                raise RuntimeError("home x & y before cartesian jog (need a position reference)")
+            ang = {n: m.angle for n, m in self.arm.motors.items()}
+            cart = jogmath.arm_to_base_frame(cart, ang["z"]) if arm_frame else tuple(cart)
+            try:
+                rates = jogmath.cart_to_joint_rates(JointAngles(**ang), cart)
+            except ValueError:                   # singular pose: hold still
+                rates = {}
+        steps = {a: round(float((rates or {}).get(a, 0)) / 360.0 * m.eff_spr) for a, m in self.arm.motors.items()}
+        steps = {a: n for a, n in steps.items() if n}
+        with self._jog_lock:
+            if not steps or len(self._nudges) >= NUDGES:
+                return
+            self._nudges.append(steps)
+            if not self._nudge_open:
+                self._nudge_open = True
+                self._nudge_thread = threading.Thread(target=self._nudge_loop, daemon=True)
+                self._nudge_thread.start()
+
+    def _nudge_loop(self):
+        if not self._move_lock.acquire(timeout=1.0):         # a jog may still be running down
+            with self._jog_lock:
+                self._nudges.clear()
+                self._nudge_open = False
+            self.note_error("nudge", "busy: another move holds the lock")
+            return
+        self.moving = True
+        stopped = lambda: self.estopped or self.arm.abort.is_set()  # noqa: E731
+        try:
+            while True:
+                with self._jog_lock:
+                    if stopped():
+                        self._nudges.clear()
+                    if not self._nudges:
+                        self._nudge_open = False             # a tap from here on starts a new thread
+                        return
+                    todo = self._nudges.pop(0)
+                slices = {a: jogmath.nudge_slices(n, NUDGE_SLICES) for a, n in todo.items()}
+                next_t = time.monotonic()
+                for i in range(NUDGE_SLICES):
+                    if stopped():
+                        break
+                    want = {a: s[i] for a, s in slices.items() if s[i]}
+                    for a, n in self.arm.jog_slice(want, JOG_DT).items():
+                        if n != want[a]:
+                            slices[a] = [0] * NUDGE_SLICES
+                            log.warning("jog: axis %s hit its travel limit at %d steps", a, self.arm.motors[a].position)
+                    next_t += JOG_DT
+                    time.sleep(max(0.0, next_t - JOG_LEAD - time.monotonic()))
+        except Exception as e:
+            log.exception("nudge crashed")
+            with self._jog_lock:
+                self._nudges.clear()
+                self._nudge_open = False
+            self.note_error("nudge", e)
+        finally:
+            self._wait_idle()
+            self.moving = False
+            self._move_lock.release()
+
+    def _wait_idle(self):
+        t0 = time.monotonic()
+        while (any(m.busy() for m in self.arm.motors.values()) and not self.arm.abort.is_set()
+               and time.monotonic() - t0 < 5.0):
+            time.sleep(0.005)
+
     def _jog_loop(self):
         """Runs while any axis is moving; holds the move lock for its whole life."""
         self.moving = True
         motors = self.arm.motors
         vel = {a: 0.0 for a in motors}
         carry = {a: 0.0 for a in motors}
+        top = {a: 0.0 for a in motors}           # fastest each axis was asked to go: sets its ramp
         next_t = time.monotonic()
         clamped = set()
         why = "idle"
@@ -204,11 +291,15 @@ class ArmController:
                 target = self._jog_targets()
                 if not any(target.values()) and not any(vel.values()):
                     break
-                steps = {}
+                steps, ramp, even = {}, self._jog_ramp, {}
                 for a in motors:
-                    vel[a] = jogmath.slew(vel[a], target[a], JOG_ACCEL, JOG_DT, 0.0)
+                    top[a] = max(top[a], abs(target[a]))
+                    before = vel[a]
+                    vel[a] = jogmath.slew(vel[a], target[a], top[a] / ramp if ramp else JOG_ACCEL, JOG_DT, 0.0)
                     steps[a], carry[a] = jogmath.take_steps(vel[a], JOG_DT, carry[a])
-                done = self.arm.jog_slice({a: n for a, n in steps.items() if n}, JOG_DT)
+                    if ramp and vel[a] and abs(vel[a] - before) < 0.02 * top[a]:
+                        even[a] = abs(vel[a])
+                done = self.arm.jog_slice({a: n for a, n in steps.items() if n}, JOG_DT, **({"pps": even} if even else {}))
                 for a, n in done.items():
                     if n != steps[a]:            # hit a travel limit: stop that axis
                         vel[a], carry[a] = 0.0, 0.0
@@ -219,7 +310,7 @@ class ArmController:
                     else:
                         clamped.discard(a)
                 next_t += JOG_DT
-                time.sleep(max(0.0, next_t - JOG_LEAD - time.monotonic()))
+                time.sleep(max(0.0, next_t - (JOG_LEAD_SLOW if ramp else JOG_LEAD) - time.monotonic()))
         except Exception as e:
             why = f"CRASH {e!r}"
             log.exception("jog loop crashed")
@@ -228,10 +319,7 @@ class ArmController:
             if self.estopped or self.arm.abort.is_set():
                 why = "e-stop"
         finally:
-            t0 = time.monotonic()
-            while (any(m.busy() for m in motors.values()) and not self.arm.abort.is_set()
-                   and time.monotonic() - t0 < 5.0):
-                time.sleep(0.005)
+            self._wait_idle()
             self.moving = False
             self._move_lock.release()
             log.info("jog end (%s)", why)

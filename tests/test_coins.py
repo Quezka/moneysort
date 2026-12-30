@@ -37,6 +37,14 @@ class ParseAnswerTest(unittest.TestCase):
         d = {k: v for k, v in GOOD.items() if k != "in_use"}
         self.assertIsNone(parse_answer(json.dumps(d)))
 
+    def test_what_it_looks_like(self):
+        c = self.ask(metal="Bimetallic, yellow center", read="  5 \n ZŁOTYCH ")
+        self.assertEqual((c.metal, c.read), ("bimetal, yellow centre", "5 ZŁOTYCH"))
+        self.assertEqual([self.ask(metal=m).metal for m in ("bimetal", "Copper", "gold", None, 3)], ["bimetal", "copper", "", "", ""])
+        no = self.ask(known=False, metal="silver", read="x" * 200)
+        self.assertEqual((bool(no), no.metal, len(no.read)), (False, "silver", 80))
+        self.assertEqual(judge([no, no], 24).why, "the answers are not sure")
+
     def test_not_an_answer(self):
         for text in ("", "    ", None, "sorry", "[]", "3", '{"known": true}', '{"known": true, "curr'):
             self.assertIsNone(parse_answer(text), text)
@@ -48,9 +56,12 @@ class ParseAnswerTest(unittest.TestCase):
 
 
 class JudgeTest(unittest.TestCase):
-    def judge(self, label, mm=None, **kw):
+    def judge(self, label, mm="right", metal="right", **kw):
+        """Both answers the same; the size and metal are those of the table unless given."""
         currency, amount = label.split()
-        return judge([CoinId(currency, Decimal(amount), **kw)] * 2, mm)
+        size, kind = circulation.COINS.get(currency, {}).get(amount, ((25, "S"),))[0]
+        metal = {"C": "copper", "Y": "yellow", "S": "silver", "B": "bimetal"}[kind[0]] if metal == "right" else metal
+        return judge([CoinId(currency, Decimal(amount), metal=metal, **kw)] * 2, (size or 27) if mm == "right" else mm)
 
     def test_a_coin_that_does_not_exist(self):
         for label in ("EUR 5", "EUR 10", "GBP 5", "USD 2", "PLN 10", "JPY 1000"):
@@ -62,8 +73,28 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(self.judge("EUR 0.02", 22.2).why, "the diameter does not fit this coin")       # it was EUR 0.20
         self.assertEqual(self.judge("PLN 2", 24.0).why, "the diameter does not fit this coin")          # it was PLN 5
         for label, mm in (("EUR 0.20", 22.2), ("EUR 0.20", 23.6), ("EUR 2", 24.0), ("RUB 10", 22), ("RUB 10", 27.5),
-                          ("PLN 2", 27), ("CHF 5", 33.5), ("CNY 10", 27), ("EUR 0.02", None)):
-            self.assertIsNotNone(self.judge(label, mm).who, (label, mm))
+                          ("PLN 2", 27), ("CHF 5", 33.5), ("CNY 10", 27)):
+            metal = {("RUB 10", 27.5): "bimetal, silver centre", ("PLN 2", 27): "yellow"}.get((label, mm), "right")
+            self.assertIsNotNone(self.judge(label, mm, metal).who, (label, mm))
+
+    def test_the_metal(self):
+        no = "the metal does not fit this coin"
+        for label, mm, metal, why in (
+                ("EUR 0.05", 21.2, "bimetal, yellow centre", no), ("PLN 5", 24, "silver", no), ("EUR 0.05", 21.2, "yellow", no),
+                ("EUR 0.20", 22, "copper", no), ("RUB 10", 22, "bimetal", no), ("RUB 10", 27, "yellow", no), ("PLN 2", 27, "bimetal", no),
+                ("RUB 10", 22, "silver", None), ("PLN 5", 24, "bimetal, silver centre", None), ("RUB 10", 22, "yellow", None),
+                ("PLN 2", 21.5, "bimetal", None), ("JPY 500", 26.5, "silver", None), ("JPY 500", 26.5, "bimetal", None),
+                ("EUR 0.05", None, "bimetal, yellow centre", no), ("EUR 2", 25.7, "", "the answers are not sure")):
+            self.assertEqual(self.judge(label, mm, metal).why, why, (label, mm, metal))
+        one, two = CoinId("EUR", Decimal("0.05"), metal="copper"), CoinId("EUR", Decimal("0.05"), metal="bimetal")
+        self.assertEqual(judge([one, two], 21.2).why, no)               # one of the two is enough
+
+    def test_nothing_is_counted_without_a_diameter(self):
+        for label, kw in (("PLN 5", {}), ("MAD 5", {}), ("GBP 1", {"in_use": False})):
+            v = self.judge(label, None, **kw)
+            self.assertEqual((v.who, v.guess.label.split(" (")[0], v.why), (None, label, "diameter not measured: raise the arm"))
+        self.assertIsNone(self.judge("EUR 5", None).guess)
+        self.assertIsNone(self.judge("PLN 5").guess)
 
     def test_what_the_table_does_not_know(self):
         self.assertEqual(self.judge("MAD 5", 40).who.key, "MAD:5")
@@ -74,7 +105,9 @@ class JudgeTest(unittest.TestCase):
         self.assertLessEqual(set("EUR RUB PLN USD GBP CHF CZK HUF RON SEK NOK DKK UAH TRY CAD AUD JPY CNY".split()), set(circulation.COINS))
         for currency, coins in circulation.COINS.items():
             for amount, sizes in coins.items():
-                self.assertTrue(isinstance(sizes, tuple) and all(14 < d < 39 for d in sizes), (currency, amount))
+                self.assertTrue(sizes, (currency, amount))
+                for size, metal in sizes:
+                    self.assertTrue((size is None or 14 < size < 39) and metal and set(metal) <= set("CYSB"), (currency, amount))
 
 
 if __name__ == "__main__":

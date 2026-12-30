@@ -13,12 +13,24 @@ Item {
     readonly property var w: ui.view.words
 
     Heading { text: ui.view.title }
-    HoldKey { x: m + third + g; y: Look.p(76); width: third; height: h; sign: "up"; text: w.out; axis: "out"; way: 1; on: tool }
-    HoldKey { x: m; y: Look.p(184); width: third; height: h; sign: "left"; text: w.left; axis: "side"; way: 1; on: tool }
-    HoldKey { x: m + third + g; y: Look.p(184); width: third; height: h; sign: "down"; text: w.in; axis: "out"; way: -1; on: tool }
-    HoldKey { x: m + 2 * (third + g); y: Look.p(184); width: third; height: h; sign: "right"; text: w.right; axis: "side"; way: -1; on: tool }
-    HoldKey { x: m; y: Look.p(300); width: half; height: h; sign: "up"; text: w.up; axis: "up"; way: 1; on: tool }
-    HoldKey { x: m + half + g; y: Look.p(300); width: half; height: h; sign: "down"; text: w.down; axis: "up"; way: -1; on: tool }
+    Repeater {
+        model: ["fine", "fast"]
+        Key {
+            required property string modelData
+            required property int index
+            objectName: "speed-" + modelData
+            width: Look.p(170); height: Look.p(62)
+            x: panel.width - m - (2 - index) * width - (1 - index) * g; y: Look.p(12)
+            text: w[modelData]; chosen: ui.view.speed === modelData; on: ui.view.free
+            onClicked: ui.setSpeed(modelData)
+        }
+    }
+    HoldKey { x: m + third + g; y: Look.p(84); width: third; height: h; sign: "up"; text: w.out; axis: "out"; way: 1; on: tool }
+    HoldKey { x: m; y: Look.p(190); width: third; height: h; sign: "left"; text: w.left; axis: "side"; way: 1; on: tool }
+    HoldKey { x: m + third + g; y: Look.p(190); width: third; height: h; sign: "down"; text: w.in; axis: "out"; way: -1; on: tool }
+    HoldKey { x: m + 2 * (third + g); y: Look.p(190); width: third; height: h; sign: "right"; text: w.right; axis: "side"; way: -1; on: tool }
+    HoldKey { x: m; y: Look.p(304); width: half; height: h; sign: "up"; text: w.up; axis: "up"; way: 1; on: tool }
+    HoldKey { x: m + half + g; y: Look.p(304); width: half; height: h; sign: "down"; text: w.down; axis: "up"; way: -1; on: tool }
     Repeater {
         model: [{ name: w.base, axis: "base", joint: "z" }, { name: w.shoulder, axis: "shoulder", joint: "y" },
                 { name: w.elbow, axis: "elbow", joint: "x" }]
@@ -26,7 +38,7 @@ Item {
             id: row
             required property var modelData
             required property int index
-            x: m; y: Look.p(416 + 78 * index); width: inner; height: Look.p(68)
+            x: m; y: Look.p(418 + 78 * index); width: inner; height: Look.p(68)
             readonly property int k: Look.p(150)
             Column {
                 anchors.verticalCenter: parent.verticalCenter

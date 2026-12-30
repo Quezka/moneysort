@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 
-from moneysort.domain import kinematics
+from moneysort.domain import circulation, kinematics
 from moneysort.domain.coins import CoinId
 from moneysort.domain.kinematics import JointAngles, Point
 from moneysort.hardware.camera import Camera, rescale
@@ -91,7 +91,12 @@ class SimArm:
     def return_zero(self, pps=None):
         self._travel(JointAngles(0.0, 0.0, 0.0))
 
-    def jog(self, rates=None, cart=None, ttl=None, arm_frame=False):
+    nudging = False
+
+    def nudge(self, rates=None, cart=None, arm_frame=False):
+        self.jog({k: v * 10 for k, v in (rates or {}).items()}, cart and [v * 10 for v in cart])     # jog does a tenth
+
+    def jog(self, rates=None, cart=None, ttl=None, arm_frame=False, ramp_s=None):
         if self.estopped:
             raise RuntimeError("e-stopped: re-enable before moving")
         if cart:                              # (outward, sideways, up) mm/s, a tenth of a second at a time
@@ -277,7 +282,9 @@ class SimRecogniser:
             return None
         from decimal import Decimal
         cur, amount = key.split(":")
-        return CoinId(cur, Decimal(amount), "", 0.95)
+        kind = circulation.COINS[cur][next(v for v in circulation.COINS[cur] if Decimal(v) == Decimal(amount))][0][1][0]
+        metal = {"C": "copper", "Y": "yellow", "S": "silver", "B": "bimetal, yellow centre"}[kind]
+        return CoinId(cur, Decimal(amount), "", 0.95, metal=metal, read=amount)
 
 
 def rig(keys=("EUR:2", "USD:0.25", "RUB:5"), speed=0.0, homed=True, gripper=True):

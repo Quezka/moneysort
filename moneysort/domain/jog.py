@@ -39,6 +39,12 @@ def take_steps(v, dt, carry):
     return n, x - n
 
 
+def nudge_slices(steps, n):
+    """A small fixed move as `n` slices of whole steps that start and end gently and add up to exactly `steps`."""
+    ends = [round(steps * (3 * (i / n) ** 2 - 2 * (i / n) ** 3)) for i in range(n + 1)]
+    return [b - a for a, b in zip(ends, ends[1:])]
+
+
 def _solve3(m, b):
     """Solve the 3x3 system m @ x = b by Cramer's rule; ValueError if singular."""
     def det(a):

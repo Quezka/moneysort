@@ -323,13 +323,15 @@ class Stepper:
     def go_home(self, max_pps=None):
         self.move(-self.position, max_pps=max_pps)
 
-    def queue_slice(self, steps, dt):
+    def queue_slice(self, steps, dt, pps=None):
         """Queue `steps` (signed) to play over `dt` seconds, without waiting for them.
 
         For continuous jogging: the caller feeds one short slice per tick, so the
         motor keeps running at the commanded speed between ticks. A direction
         change first lets the queue drain (never flip DIR under a running train).
         Position is advanced at queue time (an e-stop un-homes everything anyway).
+        `pps`: the exact speed. Without it the steps fill `dt`, so at a slow steady speed, where one slice has
+        2 steps and the next 3, the motor would speed up and slow down 25 times a second.
         """
         if steps == 0 or self.abort.is_set():
             return
@@ -344,7 +346,7 @@ class Stepper:
             self.set_dir(level)
             time.sleep(0.001)                  # DIR setup time
         n = abs(steps)
-        self._burst(min(max(n / dt, 1), self.max_pps), n)
+        self._burst(min(max(pps or n / dt, 1), self.max_pps), n)
         self.position += steps
 
     def jog(self, steps, pps):
