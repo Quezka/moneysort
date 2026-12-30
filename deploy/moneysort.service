@@ -1,0 +1,23 @@
+# The new program (touchscreen, no web page). Installed by deploy/switch_to_new.sh.
+# /etc/moneysort-new-program decides which program may run: with it this one, without it moneysort-arm.
+# Both would drive the same motors and camera, so they must never run together.
+[Unit]
+Description=Money Sorter
+ConditionPathExists=/etc/moneysort-new-program
+After=moneysort-arm.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=money-sorter
+WorkingDirectory=/home/money-sorter/projects/moneysort
+Environment=PYTHONUNBUFFERED=1 QT_QPA_PLATFORM=wayland
+ExecStart=/bin/bash /home/money-sorter/projects/moneysort/deploy/in_session.sh /usr/bin/python3 -m moneysort
+Restart=always
+RestartSec=3
+# Only the screen is told to stop; it lets the machine process finish the move in progress (up to 35 s).
+KillMode=mixed
+TimeoutStopSec=45
+
+[Install]
+WantedBy=graphical.target

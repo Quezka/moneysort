@@ -10,6 +10,9 @@
 # session or via ~/.config/labwc/autostart. Does NOT start a server.
 URL=http://localhost:8080
 
+# The new program has the screen for itself (deploy/switch_to_new.sh).
+[ -e /etc/moneysort-new-program ] && exit 0
+
 # Wait (up to ~30s) for armd to be serving.
 for i in $(seq 1 30); do
     curl -s "$URL/status" >/dev/null 2>&1 && break

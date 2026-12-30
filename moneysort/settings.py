@@ -15,8 +15,10 @@ DEFAULTS = {
     "press_mm": 2.0,                # how far the sprung nozzle is pushed onto the coin
     "tool_offset_mm": None,         # [outward, sideways] from the camera to the nozzle; learned by calibration
     "touch_margin_mm": None,        # lens height above the nozzle tip; learned by calibration
-    "bins": {},                     # "0".."8" -> [x, y, z]; the ones missing are placed in an arc
-    "bin_kinds": {},                # "1".."8" -> coin key, for bins reserved by hand
+    "drop_mm": None,                # nozzle [x, y, z] where the coins are let go; taught from the screen
+    "reject_mm": None,              # the same for coins not recognised; None = with the others
+    "double_mm": 4.0,               # the pile sank this much (up to 3 times) under one coin: maybe two (0 = no check)
+    "rates_download": True,         # exchange rates from the ECB and the Bank of Italy, once a day
     "pump_fitted": False,
     "language": "it",
 }
@@ -36,8 +38,7 @@ class Settings:
 
     def __getitem__(self, k):
         d = DEFAULTS[k]
-        v = self._v.get(k, d)
-        return dict(v) if isinstance(v, dict) else v
+        return self._v.get(k, d)
 
     def __setitem__(self, k, v):
         if k not in DEFAULTS:

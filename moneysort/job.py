@@ -1,4 +1,4 @@
-"""The sorting job: look, choose the top coin, photograph it, pick it, ask what it is, drop it, count it.
+"""The counting job: look, choose the top coin of the pile, photograph it, pick it, ask what it is, drop it, count it.
 
 Runs in its own thread and talks to a `rig` (arm, camera, gripper: real or sim.py). Positions relative to the
 arm are (outward, sideways): along the arm, and to its left. The camera turns with the base, so the picture
@@ -6,6 +6,13 @@ moves the same way for the same outward/sideways step wherever the arm points.
 
     Stopped = somebody pressed STOP: end at once, let go of the coin, count nothing.
     Trouble = a person is needed: pause, keep holding the coin, carry on when they press Resume.
+
+Every coin goes to one place; those not recognised too, unless a place of their own was taught. The camera is the
+only sensor, and it cannot see the nozzle. So the pick is judged by the coin's place afterwards:
+  - a coin still there, or lying close by: noticed, tried again;
+  - two coins lifted together: suspected if the pile sank by about two or three coins (`double_mm`), so not for two thin
+    ones or over a deeper hole. A small hole looks the same, so it is put back and tried once more, then counted as one;
+  - a coin lost on the way to the drop place: not noticed. It takes a vacuum sensor, or scales under the box.
 """
 import json
 import logging
@@ -17,9 +24,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import cv2
+import numpy as np
 
 from moneysort.domain import centering, eye, kinematics
-from moneysort.domain.bins import REJECT
 from moneysort.domain.kinematics import JointAngles, Point
 from moneysort.measure import crop_jpeg, measure
 from moneysort.recognise import Offline, Refused
@@ -31,12 +38,17 @@ MOUNT_MM = [51.0, 0.0]       # lens from nozzle as designed (docs/CAMERA_MOUNT.m
 CENTRED_PX = 12
 MIN_RESPONSE = 0.15          # below this the measured picture shift is not trusted
 GATE_PX = 45                 # a coin further than this from where it should be is another coin
+NEAR_M = 0.2                 # vision.py takes no depth nearer than this
 MIN_R_PX = 12                # a 16 mm coin seen from the starting height is only ~14 px in radius
+STILL_TOL = 0.15             # the coin in the sharp picture may differ this much from where and how big it should be
 MIN_MM, MAX_MM = 13.0, 42.0  # sizes a coin can have
 MAX_FAILS = 3
 RETRIES = 3
-BIN_RADIUS, BIN_Z = 370.0, 120.0
-BIN_FIRST_DEG, BIN_STEP_DEG = 45.0, 15.0
+LOOK_GAP = 230.0             # lens this far above the top of the pile when looking: the depth is blind below ~200
+LOOK_HIGHEST = 290.0         # nozzle height to look from when the pile's height is not known
+VIEW_MM = 200.0              # a coin let go nearer than this to the middle of the view could be counted again
+SAME = 0.01                  # two pictures of a coin's place differ less than this if nothing changed there
+SAME_LEVEL_MM = 15.0         # coins this much below the top one may go first; the camera still clears the pile
 
 
 class Stopped(Exception):
@@ -51,16 +63,14 @@ class Skip(Exception):
     """This coin cannot be done now; try again or another one."""
 
 
-def default_bin(b):
-    """Bins stand in an arc to the arm's left, reject first."""
-    a = math.radians(BIN_FIRST_DEG + BIN_STEP_DEG * b)
-    return Point(BIN_RADIUS * math.cos(a), BIN_RADIUS * math.sin(a), BIN_Z)
+class Doubt(Skip):
+    """Maybe two coins came up together: they were put back."""
 
 
-class SortJob:
-    def __init__(self, rig, settings, tally, bins, recogniser, photos=None):
+class CoinJob:
+    def __init__(self, rig, settings, tally, recogniser, photos=None):
         self.rig, self.arm, self.cam, self.grip = rig, rig.arm, rig.camera, rig.gripper
-        self.set, self.tally, self.bins, self.recogniser = settings, tally, bins, recogniser
+        self.set, self.tally, self.recogniser = settings, tally, recogniser
         self.photos = photos                      # directory for the close-ups, or None
         self.phase, self.message = "idle", ""     # shown on the screen
         self.current = None                       # label of the coin in hand
@@ -71,6 +81,9 @@ class SortJob:
         self._thread = None
         self._holding = False
         self._turn = None                         # how the camera is rotated in its mount, learned on the first coin
+        self._unmeasured = []                     # round things of the last look without a usable distance
+        self._doubted = False                     # the last pick was put back by Doubt: accept the next one
+        self._top = None                          # height of the highest coin seen last, None = not known
         self._pool = ThreadPoolExecutor(4, thread_name_prefix="ask")
 
     # --- control (called from other threads) --------------------------------
@@ -78,10 +91,11 @@ class SortJob:
     def running(self):
         return self._thread is not None and self._thread.is_alive()
 
-    def start(self, mode="sort"):
+    def start(self, mode="count"):
+        """With a pump every coin is moved to the drop place; without, the coins in view are only counted."""
         if self.running:
             raise RuntimeError("already running")
-        if mode not in ("sort", "count"):
+        if mode != "count":
             raise ValueError(mode)
         st = self.arm.status()
         if st["estopped"]:
@@ -90,15 +104,15 @@ class SortJob:
             raise RuntimeError("home the arm first")
         if not self.cam.ok:
             raise RuntimeError(f"camera not ready: {self.cam.error}")
-        if mode == "sort":
-            if self.grip is None:
-                raise RuntimeError("no pump fitted: use count only")
+        if self.grip:
             if self.set["tool_offset_mm"] is None or self.set["touch_margin_mm"] is None:
                 raise RuntimeError("calibrate the nozzle first")
+            if self.set["drop_mm"] is None:
+                raise RuntimeError("teach the drop place first")
         self._stop.clear()
         self._go.set()
         self.waiting, self.message = False, ""
-        self._thread = threading.Thread(target=self._run, args=(mode,), daemon=True, name="job")
+        self._thread = threading.Thread(target=self._run, daemon=True, name="job")
         self._thread.start()
 
     def pause(self):
@@ -149,12 +163,11 @@ class SortJob:
         self.set["tool_offset_mm"], self.set["touch_margin_mm"] = [round(v, 2) for v in off], round(margin, 2)
 
     # --- run ----------------------------------------------------------------
-    def _run(self, mode):
+    def _run(self):
         try:
             self._high = self._high_pose()
             self._look_pose = Point(self.set["look_mm"][0], 0.0, self.set["look_mm"][1])
-            (self._sort if mode == "sort" else self._count)()
-            self.message = "done"
+            self.message = (self._move_all if self.grip else self._count)() or "done"
         except Stopped:
             self.message = "stopped"
         except Exception as e:
@@ -179,6 +192,7 @@ class SortJob:
         while not self._go.wait(0.1):
             self._check()
         self.waiting, self.message = False, ""
+        self._top = None                           # they may have added coins meanwhile
         self._check()
 
     def _trouble(self, message):
@@ -233,13 +247,41 @@ class SortJob:
     def _look(self, tries=3):
         """Coins in view with a depth; looks again if there are none, since a single picture can miss them."""
         for i in range(tries):
-            coins, _ = self.cam.detect(require_depth=False, min_r=MIN_R_PX)
-            coins = self._whole([c for c in coins if c.get("depth_ok")])
+            found, _ = self.cam.detect(require_depth=False, min_r=MIN_R_PX)
+            self._unmeasured = [c for c in found if not c["depth_ok"]]
+            coins = self._whole([c for c in found if c["depth_ok"]])
             if coins:
                 return coins
             if i + 1 < tries:
                 self._sleep(0.3)
         return []
+
+    def _pose_at(self, z):
+        """Straight ahead at this height, as near to the usual looking distance as the arm can be there."""
+        x = self._look_pose.x
+        return next((q for q in (Point(x + d, 0.0, z) for d in range(0, 101, 5)) if kinematics.reachable(q)), None)
+
+    def _find(self):
+        """Coins in view, from a height that suits the pile: it shrinks while we work. An unknown pile, or one that
+        seems to be gone or too near, is looked at from as high as possible."""
+        margin, low = self.set["touch_margin_mm"], self._look_pose.z
+        highest = self._pose_at(LOOK_HIGHEST) or self._look_pose
+        pose = highest
+        if self._top is not None:
+            pose = self._pose_at(min(LOOK_HIGHEST, max(low, self._top + LOOK_GAP - margin))) or highest
+        while True:
+            self._move(pose)
+            coins = self._look()
+            near = any(0 < c["depth_raw"] < NEAR_M for c in self._unmeasured)
+            if pose == highest or (coins and not near):
+                break
+            pose = highest
+        self._top = pose.z + margin - min(c["depth_m"] for c in coins) * 1000 if coins else None
+        return coins
+
+    def sees(self, p):
+        """Whether a coin let go at `p` could end up in the pile, or in view of the camera."""
+        return math.dist((p.x, p.y), (self.set["look_mm"][0] + self._off[0], 0.0)) < VIEW_MM
 
     def _whole(self, coins):
         """The detector may circle only a coin's inner disc or its numeral: refit each to the outer edge,
@@ -307,10 +349,11 @@ class SortJob:
         s = self.cam.shift()
         _mid, fx = self._optics()
         should = abs(out) * fx / (coin["depth_m"] * 1000)
-        if not s or s["response"] < MIN_RESPONSE or not 0.75 < math.hypot(s["dx"], s["dy"]) / should < 1.25:
+        k = math.hypot(s["dx"], s["dy"]) / should if s else 0   # what lies lower than the coin, as under a pile, moves less
+        if not s or s["response"] < MIN_RESPONSE or not 0.5 < k < 1.25:
             raise Skip("the picture did not follow the arm")
         self._turn = eye.turn_from_shift((s["dx"], s["dy"]), out)
-        found = centering.track(self._look(), (coin["px"] + s["dx"], coin["py"] + s["dy"]), GATE_PX)
+        found = centering.track(self._look(), (coin["px"] + s["dx"] / k, coin["py"] + s["dy"] / k), GATE_PX)
         if found is None:
             raise Skip("lost sight of the coin")
         return found
@@ -354,7 +397,21 @@ class SortJob:
         shots.sort(key=lambda s: s[0].spread)
         m, (img, fx) = shots[0]
         mm = statistics.median(s[0].diameter_px for s in shots) * coin["depth_m"] * 1000 / fx
-        return {**coin, "px": m.px, "py": m.py, "r": m.diameter_px / 2}, crop_jpeg(img, m), mm
+        coin = {**coin, "px": m.px, "py": m.py, "r": m.diameter_px / 2}
+        return coin, self._sharp(coin) or crop_jpeg(img, m), mm
+
+    def _sharp(self, coin):
+        """The close-up from a high-resolution picture, or None if there is none or the coin is not clear in it."""
+        s = self.cam.still(coin["px"], coin["py"], coin["r"], self._stop.is_set)
+        self._check()
+        if s is None:
+            return None
+        img, px, py, r = s
+        m = measure(img, px, py, r)
+        if m is None or abs(m.diameter_px / 2 / r - 1) > STILL_TOL or math.hypot(m.px - px, m.py - py) > r * STILL_TOL:
+            log.warning("the sharp picture does not show the coin clearly: using the normal one")
+            return None
+        return crop_jpeg(img, m)
 
     # --- asking -------------------------------------------------------------
     def _ask(self, jpeg, mm):
@@ -372,15 +429,15 @@ class SortJob:
                 while not future.done():
                     self._sleep(0.05)
                 who = future.result()
-                self._save(jpeg, mm, who)
-                return who
+                return who, self._save(jpeg, mm, who)
             except (Offline, Refused) as e:
                 self._trouble(str(e))
                 future = self._pool.submit(self._ask, jpeg, mm)
 
     def _save(self, jpeg, mm, who):
+        """Keep the close-up and the answer. Returns the photo's name, None if it was not kept."""
         if not self.photos:
-            return
+            return None
         try:
             os.makedirs(self.photos, exist_ok=True)
             name = f"{time.time():.2f}.jpg"
@@ -389,8 +446,16 @@ class SortJob:
             with open(os.path.join(self.photos, "answers.jsonl"), "a") as f:
                 f.write(json.dumps({"photo": name, "mm": round(mm, 2), "key": who and who.key,
                                     "confidence": who and who.confidence}) + "\n")
-        except OSError as e:                      # a full disk must not stop the sorting
+            return name
+        except OSError as e:                      # a full disk must not stop the counting
             log.warning("coin photo not saved: %s", e)
+            return None
+
+    def _record(self, who, photo):
+        if who:
+            self.tally.add(who.key)
+        else:
+            self.tally.add_unknown(photo)
 
     # --- holding ------------------------------------------------------------
     def _take(self):
@@ -410,43 +475,68 @@ class SortJob:
             self.grip.release()
 
     def _still_there(self, before, coin):
-        """Compare the coin's place before and after the pick. True if nothing changed there."""
+        """Whether the coin is still in its place after the pick, or was only pushed aside."""
         f = self.cam.frame()
         if f is None:
             return True
         r = max(8, int(coin["r"]))
         x, y = int(coin["px"]), int(coin["py"])
-        y0, x0 = max(0, y - r), max(0, x - r)
-        old = cv2.GaussianBlur(before[y0:y + r, x0:x + r], (0, 0), 1.5)
-        pad = 6                                   # the arm does not come back to the very same pixel
-        ya, xa = max(0, y0 - pad), max(0, x0 - pad)
-        new = cv2.GaussianBlur(f[0][ya:y + r + pad, xa:x + r + pad], (0, 0), 1.5)
-        return float(cv2.minMaxLoc(cv2.matchTemplate(new, old, cv2.TM_SQDIFF_NORMED))[0]) < 0.01
+        x0, y0 = max(0, x - r), max(0, y - r)
+        xa, ya = max(0, x0 - 2 * r), max(0, y0 - 2 * r)
+        was, now = (cv2.GaussianBlur(p[ya:y + 3 * r, xa:x + 3 * r], (0, 0), 1.5) for p in (before, f[0]))
+        patch = was[y0 - ya:y + r - ya, x0 - xa:x + r - xa]
+        was, now = (cv2.matchTemplate(p, patch, cv2.TM_SQDIFF_NORMED) for p in (was, now))
+        yy, xx = np.indices(now.shape)
+        # the arm does not come back to the very same pixel; elsewhere, what looked like this coin before is another one
+        here = np.hypot(xx - (x0 - xa), yy - (y0 - ya)) <= 8
+        return bool(((now < SAME) & (here | (was > 2 * SAME))).any())
 
-    # --- the two modes ------------------------------------------------------
-    def _sort(self):
-        fails = 0
-        self._move(self._look_pose)
+    def _depth_at(self, coin):
+        """Distance of the coin's place now, or None: the middle of three pictures, since one is off by millimetres."""
+        seen = []
+        for _ in range(3):
+            seen.append(self.cam.depth_mm(coin["px"], coin["py"], coin["r"]))
+            self._new_picture()
+        seen = [d for d in seen if d is not None]
+        return statistics.median(seen) if seen else None
+
+    # --- moving the pile ----------------------------------------------------
+    def _move_all(self):
+        """One coin after the other until none is left. Returns the last message, None if there is nothing to say."""
+        fails, missed, self._top, self._doubted = 0, [], None, False
         while True:
             self._gate()
             self.phase, self.current = "looking", None
-            coins = self._look()
+            coins = self._find()
             if not coins:
-                return
+                left = self._unmeasured and "done, but I still see something I cannot measure: check the table"
+                return left or None
+            coin = self._choose(coins, missed)
+            place = self._place(coin)
             try:
-                self._one(centering.pick_target(coins, self._optics()[0]))
-                fails = 0
+                self._one(coin)
+                fails, missed, self._doubted = 0, [], False
+            except Doubt as e:
+                self._doubted = True
+                log.info("coin put back: %s", e)
             except Skip as e:
                 self._let_go()
                 fails += 1
+                missed.append(place)
                 log.info("coin not done (%d in a row): %s", fails, e)
                 if fails >= MAX_FAILS:
-                    fails = 0
+                    fails, missed = 0, []
                     self._trouble(f"cannot pick this coin: {e}")
             except Trouble as e:
                 self._let_go()
                 self._trouble(str(e))
-            self._move(self._look_pose)
+
+    def _choose(self, coins, missed):
+        """The top coin; one that was just missed waits while others are about as high."""
+        top = min(c["depth_m"] for c in coins)
+        others = [c for c in coins if c["depth_m"] * 1000 <= top * 1000 + SAME_LEVEL_MM
+                  and all(math.dist(self._place(c), m) > 10 for m in missed)]
+        return centering.pick_target(others or coins, self._optics()[0])
 
     def _one(self, coin):
         self.phase = "centring"
@@ -455,11 +545,13 @@ class SortJob:
         coin = self._centre(coin)
         self.phase = "photo"
         coin, jpeg, mm = self._photograph(coin)
-        frame = self.cam.frame()
+        future = self._pool.submit(self._ask, jpeg, mm)        # the arm works while the model thinks
+        self._new_picture(2)                                   # the stream restarted for the sharp picture: `frame` must
+        frame = self.cam.frame()                               # have the same exposure as the one taken after the pick
         if frame is None:
             raise Skip("no picture from the camera")
+        depth = self._depth_at(coin)
         above = self._tip()
-        future = self._pool.submit(self._ask, jpeg, mm)        # the arm works while the model thinks
 
         self.phase = "picking"
         top = above.z + self.set["touch_margin_mm"] - coin["depth_m"] * 1000
@@ -475,14 +567,18 @@ class SortJob:
         self._move(over, settle=False)
         self._move(above)
         if self._still_there(frame[0], coin):
+            self._put_back(place, over)
             raise Skip("the coin was not picked up")
+        now, limit = self._depth_at(coin), self.set["double_mm"]
+        if limit and depth and now and limit < now - depth < 3 * limit and not self._doubted:      # deeper = a hole
+            self._put_back(place, over)
+            raise Doubt(f"the pile sank {now - depth:.1f} mm, maybe two coins came up together")
 
         self.phase = "identifying"
-        who = self._answer(future, jpeg, mm)
+        who, photo = self._answer(future, jpeg, mm)
         self.current = who.label if who else "?"
-        b = self.bins.bin_for(who.key) if who else REJECT
         self.phase = "dropping"
-        spot = self._bin_spot(b)
+        spot = Point(*(not who and self.set["reject_mm"] or self.set["drop_mm"]))
         yaw = math.atan2(spot.y, spot.x)
         high = Point(self._high.x * math.cos(yaw), self._high.x * math.sin(yaw), self._high.z)
         self._move(self._high, settle=False)                   # up first: never sweep over the pile low
@@ -490,18 +586,20 @@ class SortJob:
         self._move(spot, settle=False)
         self._check()
         self._let_go()
-        if who:
-            self.tally.add(who.key, b)
-        else:
-            self.tally.reject()
+        self._record(who, photo)
         self._sleep(self.set["settle_s"])                      # let it fall
         self._move(high, settle=False)
         self._move(self._high, settle=False)
 
-    def _bin_spot(self, b):
-        p = self.set["bins"].get(str(b))
-        return Point(*p) if p else default_bin(b)
+    def _put_back(self, place, over):
+        """Let go low over the pile: from higher up a coin would roll away."""
+        self._move(over, settle=False)
+        self._move(Point(place.x, place.y, min(place.z + 10, over.z)), settle=False)
+        self._let_go()
+        self._sleep(self.set["settle_s"])
+        self._move(over, settle=False)
 
+    # --- counting without a pump --------------------------------------------
     def _count(self):
         """Recognise every coin in view without touching any. For coins laid out side by side."""
         self._move(self._look_pose)
@@ -524,13 +622,10 @@ class SortJob:
             self._move(self._look_pose)
         self.phase = "identifying"
         answers = [self._answer(*a) for a in asked]            # all of them before counting any
-        for who in answers:
-            if who:
-                self.tally.add(who.key)
-            else:
-                self.tally.reject()
+        for answer in answers:
+            self._record(*answer)
         for _ in range(missed):
-            self.tally.reject()
+            self.tally.add_unknown()
 
     def _back_and_look(self):
         self._move(self._look_pose)

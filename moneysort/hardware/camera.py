@@ -9,7 +9,12 @@ feed); `detect()` runs coin detection on the latest frame and returns the coins
 All heavy imports are guarded: if pyrealsense2 / OpenCV aren't installed or no
 device is present, the Camera comes up `ok=False` with an `error` message and the
 daemon keeps running arm-only.
+
+`still()` takes one sharp colour picture. The normal stream has to stop for it, because USB 2 has no room for both.
+Only the background thread ever starts or stops a stream; other threads ask it. Nobody who does not call `still()`
+notices any difference.
 """
+import logging
 import threading
 import time
 
@@ -33,6 +38,13 @@ USB2 = [((480, 270, 6), (640, 480, 6)),
 
 JPEG_Q = 70
 
+# The modes for still() are read from the device. For reference, the D400 datasheet (table 4-7) gives the D435's colour
+# camera on USB 2 at most 1280x720, at 6 or 15 fps; 1920x1080 needs USB 3.
+STILL_TRIES = 2          # modes tried for one still before giving up
+STILL_S = 30.0           # longest wait for a still
+
+log = logging.getLogger("moneysort.camera")
+
 # Colour tuning. Auto-WB is fine but needs time to settle -- a too-short warm-up
 # locks it on a bad (often warm) value, and it re-does that on every reconnect.
 # If auto still lands wrong for your lighting, set AUTO_WB=False and tune
@@ -42,7 +54,40 @@ WHITE_BALANCE = 4600
 WARMUP_FRAMES = 30
 
 
+def still_modes(profiles, larger_than, usb3):
+    """[(w, h, fps)] worth trying for a still, best first: the most pixels, then the frame rate.
+
+    USB 2 gets the slowest rate, because faster streams stall there; USB 3 gets the fastest up to 30 (settles sooner).
+    """
+    found = set()
+    for p in profiles:
+        if p.stream_type() == rs.stream.color and p.format() == rs.format.bgr8 and p.fps() <= 30:
+            v = p.as_video_stream_profile()
+            if v.width() * v.height() > larger_than[0] * larger_than[1]:
+                found.add((v.width(), v.height(), p.fps()))
+    return sorted(found, key=lambda m: (-m[0] * m[1], -m[2] if usb3 else m[2]))
+
+
+def rescale(px, py, r, old, new):
+    """The same circle in a picture of another size from the same lens. `old`, `new`: intrinsics of the two pictures.
+
+    Not just a ratio of the sizes: 640x480 is cut out of the middle of the wide sensor, 1280x720 is not.
+    """
+    return ((px - old.ppx) / old.fx * new.fx + new.ppx, (py - old.ppy) / old.fy * new.fy + new.ppy, r * new.fx / old.fx)
+
+
+class _Still:
+    """One request for a still, passed to the background thread."""
+
+    def __init__(self):
+        self.done = threading.Event()
+        self.result = None              # (picture, its intrinsics)
+        self.off = False                # nobody is waiting any more
+
+
 class Camera:
+    _want = None                        # the _Still being waited for or taken
+
     def __init__(self):
         self.ok = False
         self.error = None
@@ -56,6 +101,10 @@ class Camera:
         self._pipe = None
         self._align = None
         self._run = True
+        self._still_lock = threading.Lock()  # one still at a time
+        self._modes = []                     # (w, h, fps) for stills, from the device
+        self._bad = set()                    # (usb3, mode) that did not work: not tried again until a restart
+        self._usb3 = False
         self._ref = None                     # reference frame for shift() (set by mark_ref)
         self._stab_lock = threading.Lock()
         self._stab_thumb = None              # tiny grey copy of the last detected frame
@@ -96,17 +145,18 @@ class Camera:
             usb3 = dev.get_info(rs.camera_info.usb_type_descriptor).startswith("3")
         except RuntimeError:
             usb3 = False
+        self._usb3 = usb3
         last = None
         for (dw, dh, dfps), (cw, ch, cfps) in (USB3 if usb3 else USB2):
-            pipe = rs.pipeline()
-            cfg = rs.config()
-            cfg.enable_stream(rs.stream.depth, dw, dh, rs.format.z16, dfps)
-            cfg.enable_stream(rs.stream.color, cw, ch, rs.format.bgr8, cfps)
             try:
-                profile = pipe.start(cfg)
-                self._tune_color(profile)
-                for _ in range(WARMUP_FRAMES):       # let auto-exposure + WB settle
-                    pipe.wait_for_frames(2000)
+                modes = still_modes(dev.first_color_sensor().get_stream_profiles(), (cw, ch), usb3)
+            except Exception as e:                   # stills are an extra: never lose the camera over them
+                log.warning("cannot read the colour modes: %s", e)
+                modes = []
+            try:
+                pipe, profile = self._stream((rs.stream.depth, dw, dh, rs.format.z16, dfps),
+                                             (rs.stream.color, cw, ch, rs.format.bgr8, cfps))
+                self._modes = modes
                 self._pipe = pipe
                 self._align = rs.align(rs.stream.color)
                 self._depth_scale = profile.get_device().first_depth_sensor().get_depth_scale()
@@ -114,12 +164,89 @@ class Camera:
                 return
             except RuntimeError as e:
                 last = e
-                try:
-                    pipe.stop()
-                except RuntimeError:
-                    pass
                 time.sleep(0.5)
         raise RuntimeError(f"no stream config held ({last})")
+
+    def _stream(self, *streams):
+        """Start these streams and let the colours settle -> (pipe, profile). Raises RuntimeError, with nothing left on."""
+        pipe, cfg = rs.pipeline(), rs.config()
+        for s in streams:
+            cfg.enable_stream(*s)
+        try:
+            profile = pipe.start(cfg)
+            self._tune_color(profile)
+            for _ in range(WARMUP_FRAMES):           # let auto-exposure + WB settle
+                pipe.wait_for_frames(2000)
+            return pipe, profile
+        except Exception:
+            self._halt(pipe)
+            raise
+
+    @staticmethod
+    def _halt(pipe):
+        try:
+            pipe.stop()
+        except RuntimeError:                         # was not running
+            pass
+
+    # --- stills -------------------------------------------------------------
+    def _good_modes(self):
+        return [m for m in self._modes if (self._usb3, m) not in self._bad]
+
+    def still(self, px, py, r, giveup=lambda: False):
+        """One sharp colour picture -> (BGR picture, px, py, r), with the given circle moved to where it is in it.
+
+        None if there is no larger mode or it did not work: use frame(). Takes several seconds. Afterwards the normal
+        stream starts again by itself; until then the pictures stand still, and wait_new() waits for it.
+        """
+        with self._still_lock:
+            with self._lock:
+                old = self._intr
+            if not self.ok or old is None or not self._good_modes():
+                return None
+            req, end = _Still(), time.monotonic() + STILL_S
+            self._want = req
+            while not req.done.wait(0.02):
+                if giveup() or not self.ok or not self._run or time.monotonic() > end:
+                    break
+            req.off = True
+            if req.result is None:
+                return None
+            img, new = req.result
+            return (img, *rescale(px, py, r, old, new))
+
+    def _take_still(self, req):
+        """In the background thread: stop the normal stream, take the picture, start the normal stream again."""
+        try:
+            if req.off:
+                return
+            pipe, self._pipe = self._pipe, None
+            self._halt(pipe)
+            for mode in self._good_modes()[:STILL_TRIES]:
+                if req.off or not self._run:
+                    break
+                w, h, fps = mode
+                pipe = None
+                try:
+                    pipe, _ = self._stream((rs.stream.color, w, h, rs.format.bgr8, fps))
+                    color = pipe.wait_for_frames(2000).get_color_frame()
+                    if not color:
+                        raise RuntimeError("no colour picture")
+                    req.result = (np.array(color.get_data()), color.profile.as_video_stream_profile().intrinsics)
+                    break
+                except RuntimeError as e:
+                    log.warning("no still at %dx%d@%d: %s", w, h, fps, e)
+                    self._bad.add((self._usb3, mode))
+                finally:
+                    if pipe is not None:
+                        self._halt(pipe)
+            req.done.set()                           # the caller need not wait for the restart
+            if self._run:
+                self._open()
+        finally:
+            req.done.set()
+            if self._want is req:                    # the next request may be waiting already
+                self._want = None
 
     def _tune_color(self, profile):
         """Set colour white-balance/exposure so it's consistent across reconnects."""
@@ -137,6 +264,10 @@ class Camera:
     def _capture(self):
         fails = 0
         while self._run:
+            if self._want is not None:
+                self._take_still(self._want)         # raises if the normal stream does not come back
+                fails = 0
+                continue
             try:
                 frames = self._align.process(self._pipe.wait_for_frames(2000))
                 depth = frames.get_depth_frame()
@@ -209,9 +340,12 @@ class Camera:
         return rs.rs2_deproject_pixel_to_point(intr, [x, y], d)
 
     def wait_new(self, n, timeout, giveup=lambda: False):
-        """Wait for `n` more pictures (at 6 a second on USB 2 the latest one can be from before a move)."""
+        """Wait for `n` more pictures (at 6 a second on USB 2 the latest one can be from before a move).
+        The time a still takes does not count."""
         want, end = self.count + n, time.monotonic() + timeout
         while self.count < want:
+            if self._want is not None and self.ok:
+                end = time.monotonic() + timeout
             if giveup() or time.monotonic() > end:
                 return False
             time.sleep(0.01)
@@ -221,6 +355,17 @@ class Camera:
         """(BGR picture, focal length in px) for measuring a coin, or None if there is no picture."""
         with self._lock:
             return None if self._color is None else (self._color.copy(), float(self._intr.fx))
+
+    def depth_mm(self, px, py, r):
+        """Distance of the surface around a pixel (median within half of `r`), or None if the sensor sees nothing there."""
+        with self._lock:
+            depth, scale = self._depth, self._depth_scale
+        if depth is None:
+            return None
+        h = max(2, int(r / 2))
+        patch = depth[max(int(py) - h, 0):int(py) + h + 1, max(int(px) - h, 0):int(px) + h + 1]
+        valid = patch[patch > 0]
+        return float(np.median(valid)) * scale * 1000 if valid.size and valid.size >= patch.size / 4 else None
 
     def detect(self, **params):
         """Detect coins on the latest frame -> (coins, annotated_jpeg)."""

@@ -15,11 +15,13 @@ import numpy as np
 from moneysort.domain import kinematics
 from moneysort.domain.coins import CoinId
 from moneysort.domain.kinematics import JointAngles, Point
-from moneysort.hardware.camera import Camera
+from moneysort.hardware.camera import Camera, rescale
 
 TABLE_Z = -10.0
 CAM_OUT, CAM_SIDE, CAM_UP = 51.0, 3.0, 47.0     # lens from nozzle tip, mm (docs/CAMERA_MOUNT.md; 3 = mounting error)
 FX, W, H = 615.0, 640, 480
+STILL = (922.5, 1280, 720)      # focal length and size of the sharp picture, as on USB 2
+DROP = (262.0, 262.0, 120.0)     # where the simulated machine lets the coins go
 S, X0, Y0, SX, SY = 3.0, 150.0, -200.0, 1200, 1200     # table picture: px per mm, corner, size
 
 COINS = {   # key: (diameter mm, BGR)
@@ -139,29 +141,40 @@ class SimCamera(Camera):
     def _deproject(intr, x, y, d):
         return [(x - intr.ppx) / intr.fx * d, (y - intr.ppy) / intr.fy * d, d]
 
-    def _render(self):
-        table, top = self._table.copy(), np.full((SY, SX), TABLE_Z, np.float32)
-        for c in sorted(self.coins, key=lambda c: c.z):
-            o = (round((c.x - X0) * S * 16), round((c.y - Y0) * S * 16))
-            col = COINS[c.key][1]
-            circ = lambda img, r, v, t=-1: cv2.circle(img, o, round(r * S * 16), v, t, cv2.LINE_AA, 4)  # noqa: E731
-            circ(table, c.r, tuple(v * .8 for v in col))
-            circ(table, c.r - 0.7, col)
-            circ(table, c.r * .72, tuple(v * .8 for v in col), 2)
-            cv2.circle(top, (o[0] // 16, o[1] // 16), round(c.r * S), c.z, -1)
+    @staticmethod
+    def _optics(fx, w, h):
+        return SimpleNamespace(fx=fx, fy=fx, ppx=w / 2, ppy=h / 2)
+
+    def _draw(self, fx, w, h):
+        """(picture, distance of every pixel in mm)"""
         tip, yaw = self.arm.tip(), math.radians(self.arm.ang.z)
         cs, sn = math.cos(yaw), math.sin(yaw)
         cx, cy = tip.x + CAM_OUT * cs - CAM_SIDE * sn, tip.y + CAM_OUT * sn + CAM_SIDE * cs
         lens = tip.z + CAM_UP
-        k = FX / max(lens - (TABLE_Z + 2), 20)
-        # table px -> picture px. Outward is up in the picture, sideways (left of the arm) is left.
-        a = np.array([[k * sn / S, -k * cs / S], [-k * cs / S, -k * sn / S]])
-        m = np.column_stack([a, np.array([W / 2, H / 2]) - a @ np.array([(cx - X0) * S, (cy - Y0) * S])])
-        img = cv2.warpAffine(table, m, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-        z = cv2.warpAffine(top, m, (W, H), flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_REPLICATE)
+        # base frame -> picture, times the scale. Outward is up in the picture, sideways (left of the arm) is left.
+        turn = np.array([[sn, -cs], [-cs, -sn]])
+        a = turn * fx / max(lens - TABLE_Z, 20) / S
+        m = np.column_stack([a, np.array([w / 2, h / 2]) - a @ np.array([(cx - X0) * S, (cy - Y0) * S])])
+        img = cv2.warpAffine(self._table, m, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        z = np.full((h, w), TABLE_Z, np.float32)
+        for c in sorted(self.coins, key=lambda c: c.z):
+            k = fx / max(lens - c.z, 20)
+            u, v = np.array([w / 2, h / 2]) + turn @ np.array([c.x - cx, c.y - cy]) * k
+            o, col = (round(u * 16), round(v * 16)), COINS[c.key][1]
+            circ = lambda r, v, t=-1: cv2.circle(img, o, round(r * k * 16), v, t, cv2.LINE_AA, 4)  # noqa: E731
+            circ(c.r, tuple(v * .8 for v in col))
+            circ(c.r - 0.7, col)
+            circ(c.r * .72, tuple(v * .8 for v in col), 2)
+            cv2.circle(z, (o[0] // 16, o[1] // 16), round(c.r * k), c.z, -1)
+        return img, (lens - z).clip(0, 65535).astype(np.uint16)
+
+    def _render(self):
+        img, depth = self._draw(FX, W, H)
         with self._lock:
-            self._color, self._depth = img, (lens - z).clip(0, 65535).astype(np.uint16)
-            self._intr = SimpleNamespace(fx=FX, fy=FX, ppx=W / 2, ppy=H / 2)
+            self._color, self._depth, self._intr = img, depth, self._optics(FX, W, H)
+
+    def still(self, px, py, r, giveup=lambda: False):
+        return (self._draw(*STILL)[0], *rescale(px, py, r, self._optics(FX, W, H), self._optics(*STILL)))
 
     def jpeg(self):
         self._render()
@@ -170,6 +183,10 @@ class SimCamera(Camera):
     def frame(self):
         self._render()
         return super().frame()
+
+    def depth_mm(self, px, py, r):
+        self._render()
+        return super().depth_mm(px, py, r)
 
     def detect(self, **p):
         self._render()
@@ -190,6 +207,9 @@ class SimGripper:
         self.held, self.gripping = None, False
         self.dropped = []                     # (key, Point) of every coin let go
         self.fail = 0                         # the next n picks slip
+        self.nudge = 0                        # the next pick pushes the coin this many mm aside instead
+        self.double = 0                       # the next n picks also lift the coin below
+        self.extra = None
 
     def grip(self, ttl=2.0):
         self.gripping = True
@@ -205,14 +225,28 @@ class SimGripper:
                 self.fail -= 1
                 self.gripping = False
                 return
-            self.held = max(near, key=lambda c: c.z)
+            near.sort(key=lambda c: -c.z)
+            if self.nudge:
+                near[0].y += self.nudge
+                self.nudge, self.gripping = 0, False
+                return
+            self.held = near[0]
             self.coins.remove(self.held)
+            if self.double and len(near) > 1:
+                self.double -= 1
+                self.extra = near[1]
+                self.coins.remove(self.extra)
 
     def release(self):
         self.gripping = False
-        if self.held:
-            self.dropped.append((self.held.key, self.arm.tip()))
-            self.held = None
+        t = self.arm.tip()
+        for c in filter(None, (self.extra, self.held)):
+            if math.hypot(t.x - 320, t.y) < 170:                     # let go over the pile: it lies there again
+                c.x, c.y = t.x, t.y + (0 if c is self.held else 30)   # a second coin falls beside it
+                self.coins.append(c)
+            else:
+                self.dropped.append((c.key, t))
+        self.held = self.extra = None
 
     def close(self):
         pass

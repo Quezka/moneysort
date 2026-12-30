@@ -5,6 +5,9 @@ runtime model, and the mechanisms that matter (motion planning, the emergency
 stop, homing, soft limits). Wiring/calibration is in [`PINOUT.md`](PINOUT.md);
 how to drive it from a terminal is in [`USAGE.md`](USAGE.md).
 
+This page describes the **old program** (`armd` + dashboard), and the arm and camera code both programs share. The new
+one is at the end: [The new program](#the-new-program). Installing it: [`MACHINE.md`](MACHINE.md).
+
 ## What it is
 
 A vision-guided 3-axis stepper robot arm on a Raspberry Pi 4, working toward a
@@ -305,6 +308,37 @@ per axis. z is continuous; x/y are soft-limited once homed.
   ~/projects/moneysort/deploy/deploy.sh` on the Pi (git pull → venv → pip →
   restart). Never edit or run code directly on the Pi (see `CLAUDE.md`).
 
+## The new program
+
+`python3 -m moneysort` runs two processes joined by a local pipe. There is no HTTP.
+
+| Part | Does |
+|---|---|
+| `screen/` | draws the touchscreen and sends the buttons; restarts the machine process if it dies |
+| `machine.py` | the only owner of arm, camera and pump; STOP is handled at once, never queued |
+| `job.py` | the cycle: look, centre, photograph, pick, ask, drop, count |
+| `measure.py`, `recognise.py` | the coin's exact circle and close-up; the online model |
+| `domain/eye.py`, `coins.py`, `tally.py` | camera geometry, coin names, counts |
+| `rates.py` | value in euro; a thread of its own asks the ECB and the Bank of Italy at most once a day each |
+| `sim.py` | pretend arm, camera, pump and model for tests and `--sim` |
+
+**What the pick can notice.** The camera is the only sensor and cannot see the nozzle. A coin still in its place or pushed
+aside is noticed. Two coins lifted together are only suspected, from how much the pile sank, and missed if both are thin.
+A coin lost on the way to the drop place is not noticed and is counted.
+
+**One program at a time.** `/etc/moneysort-new-program` exists = new, missing = old. Both services check it when they
+start, so a reboot, an old copy of `deploy.sh` or a crash cannot start the wrong one.
+
+**Sharp coin photo (`Camera.still`).**
+1. The job asks; the camera's background thread stops the normal stream. No other thread opens or closes a stream.
+2. It streams colour alone in the largest `bgr8` mode the device reports: 1280x720 on USB 2 (the D400 datasheet lists
+   nothing larger there), 1920x1080 on USB 3.
+3. The coin's circle is moved into the new picture with both pictures' intrinsics. A ratio of the sizes would be wrong,
+   because 640x480 is cut out of the middle of the sensor.
+4. The normal stream starts again. The job waits for it before the "is the coin gone?" comparison, so that both
+   pictures have the same exposure.
+5. A mode that fails is not tried again until the program restarts. Without a sharp photo the normal one is used.
+
 ## Testing
 
 `python3 -m unittest discover tests` runs the pure-domain tests (motion planning:
@@ -322,4 +356,4 @@ too (`tests/test_kinematics.py`).
   detection into a `move_to` target.
 - **Visual servoing** — done as step moves in `tools/center_coin.py` (continuous servo via `/jog` exists behind
   `SERVO = True` but the 6 fps USB2 camera is too slow for it). See [`PICKING.md`](PICKING.md).
-- **Sorting logic** — the pick cycle exists (`PICKING.md`); what remains is the pump (`pick()`/`release()`), then sorting by kind.
+- **Sorting logic** — the pick cycle exists (`PICKING.md`); what remains is the pump (`pick()`/`release()`). Sorting by kind was dropped: coins are moved to one place and counted.

@@ -1,4 +1,4 @@
-"""The machine process: the only owner of the arm, camera, pump and sorting job.
+"""The machine process: the only owner of the arm, camera, pump and counting job.
 
 `Machine.do(command)` takes one command from the screen, `Machine.state()` is everything the screen shows,
 `serve(conn, machine)` joins the two over a local pipe. Commands are dicts {"do": name, ...}.
@@ -14,10 +14,9 @@ import time
 from types import SimpleNamespace
 
 from moneysort.domain import kinematics
-from moneysort.domain.bins import Bins
-from moneysort.domain.coins import label
 from moneysort.domain.kinematics import JointAngles, Point
-from moneysort.job import SortJob, Stopped
+from moneysort.job import CoinJob, Stopped
+from moneysort.rates import Rates
 from moneysort.recognise import DeepSeek
 from moneysort.settings import DATA, Settings
 from moneysort.tally import Tally
@@ -27,7 +26,6 @@ log = logging.getLogger("moneysort.machine")
 STATE_S, PICTURE_S = 0.2, 0.15
 QUIET_S = 5.0                # the screen sends something every second; after this long it is frozen
 JOG_MM_S = 80.0
-BIN_COUNT = 8
 
 
 class Refusal(Exception):
@@ -35,16 +33,15 @@ class Refusal(Exception):
 
 
 class Machine:
-    def __init__(self, rig, settings=None, tally=None, recogniser=None, photos=None, system=None):
+    def __init__(self, rig, settings=None, tally=None, recogniser=None, photos=None, system=None, rates=None):
         self.rig, self.arm = rig, rig.arm
         self.set = settings or Settings()
         self.tally = tally or Tally(os.path.join(DATA, "tally.jsonl"))
-        # A bin keeps its kind across a restart: the coins are still in it.
-        taken = {r["bin"]: r["key"] for r in self.tally.rows() if r["bin"]}
-        self.bins = Bins(BIN_COUNT, {**taken, **self.set["bin_kinds"]})
+        self.rates = rates or Rates(os.path.join(os.path.dirname(os.path.abspath(self.set.path)), "rates.json"))
+        self._closing = threading.Event()
         self.recogniser = recogniser or DeepSeek()
-        self.job = SortJob(rig, self.set, self.tally, self.bins, self.recogniser, photos)
-        self._system = system or (lambda what: subprocess.Popen(["systemctl", what]))
+        self.job = CoinJob(rig, self.set, self.tally, self.recogniser, photos)
+        self._system = system or (lambda what: subprocess.Popen(["sudo", "-n", "systemctl", what]))
         self._task, self._task_name = None, None
         self._seen = None                       # the coin observed in calibration step 1
         self._notice = {"n": 0, "text": "", "bad": False}
@@ -110,7 +107,7 @@ class Machine:
         self.arm.enable()
         self.tell("motors on: home the arm before using it")
 
-    def _do_start(self, mode="sort"):
+    def _do_start(self, mode="count"):
         self._free()
         self.job.start(mode)
 
@@ -159,23 +156,23 @@ class Machine:
         x, z = self.set["look_mm"]
         self._background("moving", lambda: self._go(Point(x, 0.0, z)))
 
-    def _bin(self, b):
-        if type(b) is not int or not 0 <= b <= BIN_COUNT:
-            raise Refusal("no such bin")
-        return b
-
-    def _do_go_bin(self, bin):
+    def _do_go_drop(self, reject=False):
         self._free()
-        p = self.job._bin_spot(self._bin(bin))
+        p = self.set["reject_mm" if reject else "drop_mm"]
+        if p is None:
+            raise Refusal("teach the drop place first")
         self._homed()
-        self._background("moving", lambda: self._go(p))
+        self._background("moving", lambda: self._go(Point(*p)))
 
-    def _do_save_bin(self, bin):
+    def _do_save_drop(self, reject=False):
+        """The nozzle is now where the coins must be let go (`reject`: only those not recognised)."""
         self._free()
         self._homed()
         t = self._tip()
-        self.set["bins"] = {**self.set["bins"], str(self._bin(bin)): [round(t.x, 1), round(t.y, 1), round(t.z, 1)]}
-        self.tell("bin position saved")
+        if self.job.sees(t):
+            raise Refusal("too near the pile: the coins would be counted again")
+        self.set["reject_mm" if reject else "drop_mm"] = [round(t.x, 1), round(t.y, 1), round(t.z, 1)]
+        self.tell("drop place saved")
 
     def _do_calibrate_look(self):
         self._free()
@@ -202,12 +199,18 @@ class Machine:
         self.rig.gripper.grip(3.0) if on else self.rig.gripper.release()    # releases by itself after 3 s
 
     def _do_new_count(self):
-        """Count from zero, for when the bins have been emptied."""
+        """Count from zero, for when the counted coins have been taken away."""
         self._free()
         self.tally.reset()
-        self.bins.clear()
-        for b, key in self.set["bin_kinds"].items():
-            self.bins.reserve(int(b), key)
+
+    def _do_save_rate(self, currency, value):
+        self.rates.save(currency, value)
+        self.tell("exchange rate saved")
+
+    def _do_rates_download(self, on):
+        if not isinstance(on, bool):
+            raise Refusal("unknown command")
+        self.set["rates_download"] = on
 
     def _do_language(self, value):
         if value not in ("it", "en"):
@@ -225,7 +228,6 @@ class Machine:
         st = self.arm.status()
         task = self._task_name if self._task is not None and self._task.is_alive() else None
         j, tip = st["joints"], self._tip()
-        kinds = self.bins.as_dict()
         with self._lock:
             notice = dict(self._notice)
         return {
@@ -239,13 +241,19 @@ class Machine:
             "pump": self.rig.gripper is not None,
             "calibrated": self.set["tool_offset_mm"] is not None and self.set["touch_margin_mm"] is not None,
             "coin_seen": self._seen is not None,
-            "rows": self.tally.rows(), "rejected": self.tally.rejected, "totals": self.tally.totals(),
-            "bins": {b: label(kinds[b]) if b in kinds else None for b in range(1, BIN_COUNT + 1)},
-            "bins_taught": sorted(int(b) for b in self.set["bins"]),
+            "rows": self.tally.rows(), "unknown": self.tally.unknown, "totals": self.tally.totals(),
+            "euro": self.rates.euro(*self.tally.exchangeable()), "rates_download": self.set["rates_download"],
+            "drop_taught": self.set["drop_mm"] is not None,
             "language": self.set["language"], "notice": notice,
         }
 
+    def watch_rates(self):
+        """Keep the exchange rates fresh, aside. Only the real machine does it: never a test or a simulation."""
+        threading.Thread(target=self.rates.keep_fresh, args=(lambda: self.set["rates_download"], self._closing),
+                         daemon=True, name="rates").start()
+
     def close(self):
+        self._closing.set()
         self.job.stop()
         self.job.join(30)
         if self._task is not None:
@@ -316,10 +324,14 @@ def main(conn, simulated=False):
         d = tempfile.mkdtemp(prefix="moneysort-sim-")          # never mix pretend coins into the real count
         s = Settings(os.path.join(d, "settings.json"))
         s["tool_offset_mm"], s["touch_margin_mm"] = [sim.CAM_OUT, sim.CAM_SIDE], sim.CAM_UP
+        s["drop_mm"], s["rates_download"] = list(sim.DROP), False
         keys = ("EUR:2", "USD:0.25", "RUB:5", "USD:0.01", "EUR:2", "JPY:100", "EUR:0.2")
         machine = Machine(sim.rig(keys, speed=0.5, homed=False), s, Tally(os.path.join(d, "tally.jsonl")),
                           sim.SimRecogniser(delay=1.0), system=lambda what: log.info("would %s", what))
+        for currency, value in (("USD", "1.10"), ("RUB", "90")):       # pretend rates; the yen shows a missing one
+            machine.rates.save(currency, value)
     else:
         s = Settings()
         machine = Machine(real_rig(s), s, photos=os.path.join(DATA, "photos"))
+        machine.watch_rates()
     serve(conn, machine)

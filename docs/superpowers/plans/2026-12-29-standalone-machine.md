@@ -73,4 +73,5 @@ standard library.
 
 ### Task 7: Install files and docs
 **Files:** `deploy/`, `README.md`, `CLAUDE.md`, `docs/ARCHITECTURE.md`
-- [ ] Autostart unit, VNC instructions and updated docs. Installed by the owner, after the arm checks.
+- [x] Autostart unit, VNC setup, switch scripts and updated docs (`docs/MACHINE.md`).
+- [ ] Installed by the owner, after the arm checks.

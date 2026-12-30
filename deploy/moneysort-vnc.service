@@ -1,0 +1,21 @@
+# The touchscreen seen from a PC. Installed by deploy/setup_vnc.sh.
+[Unit]
+Description=Money Sorter screen on the network (VNC, with login)
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=money-sorter
+# Refuse to start without a login or without encryption.
+ExecStartPre=/bin/grep -qx enable_auth=true /home/money-sorter/.config/moneysort-vnc/config
+ExecStartPre=/bin/sh -c '! /bin/grep -q relax_encryption /home/money-sorter/.config/moneysort-vnc/config'
+# --disable-resizing: a viewer must not change the size of the touchscreen.
+ExecStart=/bin/bash /home/money-sorter/projects/moneysort/deploy/in_session.sh /usr/bin/wayvnc --disable-resizing --config /home/money-sorter/.config/moneysort-vnc/config
+Restart=always
+RestartSec=5
+# Home network addresses only, also if the router ever forwards the port.
+IPAddressDeny=any
+IPAddressAllow=localhost 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16
+
+[Install]
+WantedBy=graphical.target

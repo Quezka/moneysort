@@ -20,7 +20,18 @@ The repo is the single source of truth:
   measurements) and **only with the user's explicit go-ahead**. The user runs
   scripts; the assistant does not.
 
-## Architecture
+## Two programs, one at a time
+
+- **Old** = `armd` (service `moneysort-arm`, dashboard on :8080). What the Pi runs until the user switches.
+- **New** = `python3 -m moneysort` (service `moneysort`): `machine.py` (process that owns arm, camera and pump),
+  `job.py` (counting cycle: every coin of the pile goes to ONE taught place, no sorting), `rates.py` (value in euro: ECB,
+  then Bank of Italy, once a day, or typed in; exact decimals), `screen/` (Qt touchscreen), `recognise.py` (DeepSeek), `sim.py` (pretend hardware, `--sim`).
+  Settings, counts, rates and photos in `data/`, key in `secrets/` (both git-ignored; never print the key).
+- `/etc/moneysort-new-program` decides which one may run: both services (and `kiosk.sh`, `deploy.sh`) check it. The user
+  changes it with `deploy/switch_to_new.sh` / `deploy/switch_to_old.sh`. A deploy never switches. See `docs/MACHINE.md`.
+- They share `app/arm.py`, `app/controller.py`, `hardware/` and `vision.py`: a change there must keep both working.
+
+## Architecture (old program)
 
 Layered `moneysort/` package; **dependencies point inward** (interface → app →
 hardware → domain; `config` is the shared innermost). `armd.py` and `arm_test.py`
@@ -45,7 +56,8 @@ the documented CLI paths don't change).
 - **`hardware/camera.py`** (`Camera`) — Intel RealSense D435 owned by the daemon
   (one process holds the device, like GPIO). Background thread keeps the latest
   aligned depth+colour frame; `jpeg()` feeds the MJPEG stream, `detect()` runs
-  `vision`. USB3 profile first, USB2-safe low-fps fallback. Imports are guarded:
+  `vision`. USB3 profile first, USB2-safe low-fps fallback. `still()` (used by `job.py` only) briefly swaps the stream for
+  the largest colour mode the device reports; only the background thread opens or closes streams. Imports are guarded:
   without `pyrealsense2`/OpenCV or a device it comes up `ok=False` and armd runs
   arm-only.
 - **`vision.py`** — OpenCV Hough coin detection, hardware-free (caller supplies
@@ -84,7 +96,8 @@ the documented CLI paths don't change).
   `tools/center_settings.py` (menu, or `show` / `set KEY VALUE` / `drop X Y Z|here` / `reset`) edits its tunables
   (`tools/center_params.py` lists them) in the same `center_settings.json`.
 - **`deploy/`** — `deploy.sh`, `setup.sh`, `install_realsense.sh` (pyrealsense2 on
-  the Pi: pip wheel or long librealsense source build), systemd unit, kiosk
+  the Pi: pip wheel or long librealsense source build), `switch_to_new.sh` / `switch_to_old.sh`, `setup_vnc.sh`
+  (VNC with login, own service), `in_session.sh` (run something on the desktop from a service), systemd units, kiosk
   autostart (`kiosk.sh`, `cog` fullscreen on labwc).
 
 ## Hardware (summary; full wiring in `docs/PINOUT.md`)
@@ -136,6 +149,7 @@ detected coin → base frame → `move_to`).
 
 ## Docs
 
+- `docs/MACHINE.md` — the new program: install, go back, VNC, problems (for the user, keep it short).
 - `docs/ARCHITECTURE.md` — the layered design, every module, runtime model, and
   the key mechanisms (motion planning, e-stop, homing, soft limits).
 - `docs/PINOUT.md` — full wiring, calibration, home switches.

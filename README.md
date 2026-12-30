@@ -3,12 +3,25 @@
 Vision-guided 3-axis stepper robot arm on a Raspberry Pi 4, working toward a
 coin/note sorter: a camera picks a target -> inverse kinematics -> the arm moves.
 
-The arm runs as a single daemon (`armd`) that owns the GPIO and serves a
-touch-friendly dashboard + JSON control API on port **8080**.
+There are two programs, and the Pi runs one at a time:
+
+| Program | What it is | Status |
+|---|---|---|
+| **Old** (`armd`) | dashboard in a browser, port **8080** | what the Pi runs until you switch |
+| **New** (`python3 -m moneysort`) | coin counter on the touchscreen, no web page | works in simulation, not yet tried on the arm |
+
+To switch, on the Pi:
+
+1. Update: `bash ~/projects/moneysort/deploy/deploy.sh`
+2. To the new program: `bash ~/projects/moneysort/deploy/switch_to_new.sh`
+3. Back to the old one: `bash ~/projects/moneysort/deploy/switch_to_old.sh`
+
+Read [`docs/MACHINE.md`](docs/MACHINE.md) first: it is short, and covers the key, safety and access from a PC.
 
 ## Quick links
 
-- **Dashboard:** `http://money-sorter.local:8080` (from any device on the LAN)
+- **New program:** [`docs/MACHINE.md`](docs/MACHINE.md) - install, go back, VNC, problems
+- **Dashboard (old program):** `http://money-sorter.local:8080` (from any device on the LAN)
 - **Architecture:** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) - layers, modules, mechanisms
 - **Wiring & calibration:** [`docs/PINOUT.md`](docs/PINOUT.md)
 - **Picking coins:** [`docs/PICKING.md`](docs/PICKING.md) - `tools/center_coin.py`: detect, lock on, centre, descend, drop, calibration, settings, recovery
@@ -38,13 +51,16 @@ moneysort/            layered package (interface -> app -> hardware -> domain)
   domain/             pure logic: planning, kinematics, config (unit-tested)
   hardware/stepper.py lgpio STEP/DIR driver
   app/                Arm + ArmController (motion policy, e-stop)
-  interface/          server (daemon+HTTP), dashboard, cli
+  interface/          server (daemon+HTTP), dashboard, cli          (old program)
+  machine.py, job.py  the machine process and the counting job      (new program)
+  screen/             the touchscreen                               (new program)
+  sim.py              pretend arm, camera and coins
 armd.py, arm_test.py  thin root shims into the package
-tests/                pure-domain unit tests (no hardware)
-deploy/               deploy.sh, setup.sh, systemd unit, kiosk autostart
+tests/                unit tests (no hardware)
+deploy/               deploy.sh, switch_to_new.sh, switch_to_old.sh, setup_vnc.sh, setup.sh, services
 ```
 
-## Run it
+## Run the old program
 
 The daemon runs on the Pi as a systemd service (`moneysort-arm`), on the Pi's
 **system** Python (which provides `lgpio`). The dashboard auto-starts fullscreen
@@ -62,10 +78,10 @@ curl -s -X POST http://money-sorter.local:8080/return_zero
 
 ## Tests
 
-Pure-domain tests, no hardware needed:
+No hardware needed. Tests whose libraries (OpenCV, PySide6) are missing are skipped:
 
 ```sh
-python3 -m unittest discover tests
+QT_QPA_PLATFORM=offscreen python3 -m unittest discover tests
 ```
 
 ## Deploy
@@ -76,6 +92,8 @@ the Pi.** Author locally -> commit/push -> on the Pi:
 ```sh
 bash ~/projects/moneysort/deploy/deploy.sh   # git pull + venv + pip + restart
 ```
+
+It restarts whichever program is chosen; it never switches.
 
 ## Pi access (LAN only)
 
@@ -98,8 +116,7 @@ ssh-copy-id money-sorter@money-sorter.local
 
 ## Status
 
-Motion, all-axis calibration + homing, emergency-disable-aborts-motion, and the
-dashboard are done. Kinematics (FK/IK) is implemented and unit-tested, with the
-elbow verified as an absolute joint on the real hardware. Next: wire a
-"move to (x, y, z)" path, then Intel RealSense camera integration. See
-`CLAUDE.md` for the live status.
+- **Old program:** motion, homing, emergency stop, camera and coin detection work on the real arm.
+- **New program:** finds, photographs, recognises, moves and counts coins in simulation, with the total in euro. Next: the checks on the real
+  arm, listed in `docs/superpowers/specs/2026-12-29-standalone-machine-design.md`.
+- **Pump:** not fitted. Without it the new program can only count.

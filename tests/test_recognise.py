@@ -46,7 +46,7 @@ class DeepSeekTest(unittest.TestCase):
         return self.r.identify(b"\xff\xd8jpeg", 22.3)
 
     def test_good_answer(self):
-        c = self.ask(200, answer('{"known":true,"currency":"USD","amount":"0.25","confidence":0.9}'))
+        c = self.ask(200, answer('{"known":true,"currency":"USD","amount":"0.25","in_use":true,"confidence":0.9}'))
         self.assertEqual(c.key, "USD:0.25")
         head, body = Fake.seen
         self.assertEqual(head["Authorization"], f"Bearer {KEY}")
@@ -57,7 +57,7 @@ class DeepSeekTest(unittest.TestCase):
         self.assertEqual(self.r.tokens, {"in": 700, "out": 40})
 
     def test_unsure_blank_or_cut_off_is_none(self):
-        good = '{"known":true,"currency":"USD","amount":"0.25","confidence":0.9}'
+        good = '{"known":true,"currency":"USD","amount":"0.25","in_use":true,"confidence":0.9}'
         self.assertIsNone(self.ask(200, answer("     ")))
         self.assertIsNone(self.ask(200, answer('{"known": false}')))
         self.assertIsNone(self.ask(200, answer(good, finish="length")))

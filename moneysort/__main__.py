@@ -10,22 +10,24 @@ def main():
     p.add_argument("--window", action="store_true", help="in a window instead of full screen")
     a = p.parse_args()
 
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtGui import QGuiApplication
 
     from moneysort.screen.link import Link
     from moneysort.screen.window import Window
-    app = QApplication(sys.argv[:1])
+    app = QGuiApplication(sys.argv[:1])
     link = Link(a.sim)
-    w = Window(link)
-    for s in (signal.SIGINT, signal.SIGTERM):          # heard at the next timer tick
-        signal.signal(s, lambda *_: app.quit())
-    if a.window or a.sim:
-        w.resize(1024, 600)
-        w.show()
-    else:
-        w.showFullScreen()
     try:
-        return app.exec()
+        w = Window(link)
+        for s in (signal.SIGINT, signal.SIGTERM):          # heard at the next timer tick
+            signal.signal(s, lambda *_: app.quit())
+        if a.window or a.sim:
+            w.resize(1280, 800)
+            w.show()
+        else:
+            w.showFullScreen()
+        code = app.exec()
+        w.shut()
+        return code
     finally:
         link.close()
 

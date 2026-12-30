@@ -1,7 +1,7 @@
 """The count, kept in an append-only file so that a power cut loses nothing.
 
-One JSON object per line: {"t": time, "ev": "coin", "key": "EUR:0.2", "bin": 1}, "reject" or "reset".
-At start the file is replayed; a line cut short by a power loss is ignored.
+One JSON object per line: {"t": time, "ev": "coin", "key": "EUR:0.2"}, {"ev": "unknown", "photo": "..."} or "reset".
+At start the file is replayed (in older files "unknown" is "reject"); a line cut short by a power loss is ignored.
 """
 import json
 import os
@@ -9,7 +9,7 @@ import threading
 import time
 from decimal import Decimal
 
-from moneysort.domain.coins import format_amount, label
+from moneysort.domain.coins import format_amount, label, split_key
 
 
 class Tally:
@@ -34,17 +34,16 @@ class Tally:
                 f.write(b"\n")
 
     def _clear(self):
-        self._counts, self._bins, self.rejected = {}, {}, 0
+        self._counts, self.unknown = {}, 0
 
     def _apply(self, ev):
         kind = ev["ev"]
         if kind == "coin":
             key = ev["key"]
-            Decimal(key.split(":")[1])              # validate before counting
+            split_key(key)                          # validate before counting
             self._counts[key] = self._counts.get(key, 0) + 1
-            self._bins[key] = ev.get("bin")
-        elif kind == "reject":
-            self.rejected += 1
+        elif kind in ("unknown", "reject"):
+            self.unknown += 1
         elif kind == "reset":
             self._clear()
 
@@ -57,26 +56,39 @@ class Tally:
                 os.fsync(f.fileno())
             self._apply(ev)
 
-    def add(self, key, bin_no=None):
-        self._write({"ev": "coin", "key": key, "bin": bin_no})
+    def add(self, key):
+        self._write({"ev": "coin", "key": key})
 
-    def reject(self):
-        self._write({"ev": "reject"})
+    def add_unknown(self, photo=None):
+        """A coin that was not recognised; `photo` is the name of its close-up in data/photos."""
+        self._write({"ev": "unknown", "photo": photo})
 
     def reset(self):
         self._write({"ev": "reset"})
 
-    def rows(self):
+    def _kinds(self):
+        """[(currency, amount, in use, key, count)]"""
         with self._lock:
-            return [{"key": k, "label": label(k), "count": n, "bin": self._bins.get(k)}
-                    for k, n in sorted(self._counts.items(), key=lambda kv: (kv[0].split(":")[0],
-                                                                         -Decimal(kv[0].split(":")[1])))]
+            return [(*split_key(k), k, n) for k, n in self._counts.items()]
+
+    def rows(self):
+        kinds = sorted(self._kinds(), key=lambda k: (k[0], -k[1], not k[2]))
+        return [{"label": label(key), "currency": cur, "amount": format_amount(amount), "count": n}
+                for cur, amount, _in_use, key, n in kinds]
 
     def totals(self):
-        """{currency: exact total as text}; currencies are never added together."""
+        """{currency: exact total of the face values as text}; currencies are never added together."""
         out = {}
-        with self._lock:
-            for k, n in self._counts.items():
-                cur, amount = k.split(":")
-                out[cur] = out.get(cur, Decimal(0)) + Decimal(amount) * n
+        for cur, amount, _in_use, _key, n in self._kinds():
+            out[cur] = out.get(cur, Decimal(0)) + amount * n
         return {c: format_amount(v) for c, v in sorted(out.items())}
+
+    def exchangeable(self):
+        """({currency: total of the coins in use}, currencies that also have coins no longer in use)"""
+        amounts, no_value = {}, set()
+        for cur, amount, in_use, _key, n in self._kinds():
+            if in_use:
+                amounts[cur] = amounts.get(cur, Decimal(0)) + amount * n
+            else:
+                no_value.add(cur)
+        return amounts, no_value

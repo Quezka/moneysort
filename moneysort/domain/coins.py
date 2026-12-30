@@ -1,7 +1,7 @@
 """What a coin is, in any currency -- pure, no I/O.
 
 The recogniser answers in JSON; `parse_answer` is the only way from that text to a CoinId, and it is
-strict: anything malformed, unknown or unsure is None (the coin goes to the reject bin, never a guess).
+strict: anything malformed, unknown or unsure is None (the coin counts as not recognised, never a guess).
 """
 import json
 import re
@@ -10,6 +10,7 @@ from decimal import Decimal, InvalidOperation
 
 MIN_CONFIDENCE = 0.8
 MAX_AMOUNT = Decimal(100000)
+OLD = ":old"                 # ends the key of a coin that is no longer money
 
 
 @dataclass(frozen=True)
@@ -18,20 +19,27 @@ class CoinId:
     amount: Decimal      # face value in the main unit: 20 euro cents = 0.20
     country: str = ""    # as printed on the coin; informative only
     confidence: float = 1.0
+    in_use: bool = True  # False = withdrawn: it has a face value, but cannot be exchanged
 
     @property
     def key(self):
-        """Same key = same bin. The country is left out: every 1 euro coin is a 1 euro coin."""
-        return f"{self.currency}:{format(self.amount.normalize(), 'f')}"
+        """Same key = counted together. The country is left out: every 1 euro coin is a 1 euro coin."""
+        return f"{self.currency}:{format(self.amount.normalize(), 'f')}{'' if self.in_use else OLD}"
 
     @property
     def label(self):
         return label(self.key)
 
 
+def split_key(key):
+    """-> (currency, amount, in use)"""
+    currency, amount = key.removesuffix(OLD).split(":")
+    return currency, Decimal(amount), not key.endswith(OLD)
+
+
 def label(key):
-    currency, amount = key.split(":")
-    return f"{currency} {format_amount(amount)}"
+    currency, amount, in_use = split_key(key)
+    return f"{currency} {format_amount(amount)}{'' if in_use else ' (out of use)'}"
 
 
 def format_amount(amount):
@@ -64,5 +72,7 @@ def parse_answer(text, min_confidence=MIN_CONFIDENCE):
         return None
     if not amount.is_finite() or not 0 < amount <= MAX_AMOUNT:
         return None
+    if not isinstance(d.get("in_use"), bool):
+        return None
     country = d.get("country")
-    return CoinId(currency, amount, country[:40] if isinstance(country, str) else "", float(conf))
+    return CoinId(currency, amount, country[:40] if isinstance(country, str) else "", float(conf), d["in_use"])

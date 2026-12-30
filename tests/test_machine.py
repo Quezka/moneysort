@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import date
 
 try:
     from moneysort import machine as mod
@@ -64,6 +65,7 @@ class MachineTest(unittest.TestCase):
         self.s["settle_s"], self.s["grip_s"] = 0.0, 0.03
         if calibrated:
             self.s["tool_offset_mm"], self.s["touch_margin_mm"] = [sim.CAM_OUT, sim.CAM_SIDE], sim.CAM_UP
+        self.s["drop_mm"] = list(sim.DROP)
         self.rig = sim.rig(keys, **kw)
         self.asked = []
         self.m = mod.Machine(self.rig, self.s, Tally(os.path.join(d.name, "t.jsonl")), sim.SimRecogniser(),
@@ -122,7 +124,8 @@ class MachineTest(unittest.TestCase):
     def test_nonsense_is_refused_and_does_no_harm(self):
         self.make()
         for cmd in ({"do": "fly"}, {"do": None}, {}, [], {"do": "start", "mode": "x"}, {"do": "jog", "out": "far"},
-                    {"do": "go_bin", "bin": 9}, {"do": "save_bin", "bin": "1"}):
+                    {"do": "start", "mode": "sort"}, {"do": "save_rate", "currency": "EUR", "value": "1"},
+                    {"do": "save_rate", "currency": "USD", "value": "0"}, {"do": "rates_download", "on": "yes"}):
             n = self.m.state()["notice"]["n"]
             self.m.do(cmd)
             s = self.m.state()["notice"]
@@ -160,22 +163,52 @@ class MachineTest(unittest.TestCase):
         self.until(lambda: not self.m.busy)
         self.assertIn("exactly one", self.m.state()["notice"]["text"])
 
-    def test_teaching_a_bin(self):
+    def test_teaching_the_drop_place(self):
         self.make()
-        self.do("go_bin", bin=3)
+        self.s["drop_mm"] = None
+        self.assertFalse(self.m.state()["drop_taught"])
+        self.assertIn("drop place", self.do("start")["text"])
+        self.assertIn("drop place", self.do("go_drop")["text"])
+        self.rig.arm.ang = kinematics.inverse(Point(300, 60, 60))
+        self.assertIn("too near", self.do("save_drop")["text"])
+        self.rig.arm.ang = kinematics.inverse(Point(200, 250, 120))
+        self.assertFalse(self.do("save_drop")["bad"])
+        self.assertEqual((self.s["drop_mm"], self.m.state()["drop_taught"]), ([200.0, 250.0, 120.0], True))
+        self.rig.arm.ang = kinematics.inverse(Point(200, -250, 120))
+        self.do("save_drop", reject=True)
+        self.assertEqual((self.s["drop_mm"][1], self.s["reject_mm"][1]), (250.0, -250.0))
+        self.do("go_drop")
         self.until(lambda: not self.m.busy)
-        self.do("jog", out=1)
-        t = self.rig.arm.tip()
-        self.do("save_bin", bin=3)
-        self.assertEqual(self.s["bins"]["3"], [round(t.x, 1), round(t.y, 1), round(t.z, 1)])
+        self.assertAlmostEqual(self.rig.arm.tip().y, 250, delta=1)
 
-    def test_bins_keep_their_kind_after_a_restart(self):
-        self.make(("USD:0.25", "EUR:2"))
+    def test_value_in_euro(self):
+        self.make()
+        self.m.tally.add("USD:0.25")
+        self.m.tally.add("GBP:1:old")
+        self.assertEqual(self.m.state()["euro"]["total"], None)
+        self.assertFalse(self.do("save_rate", currency="USD", value="1,25")["bad"])
+        today = date.today().isoformat()
+        s = self.m.state()
+        self.assertEqual(s["euro"], {"total": "0.20", "by_currency": {"USD": "0.20"}, "missing": ["GBP"],
+                                     "date": today, "old": False})
+        self.assertEqual((s["totals"], s["unknown"], len(s["rows"])), ({"GBP": "1", "USD": "0.25"}, 0, 2))
+
+    def test_downloading_can_be_switched_off(self):
+        self.make()
+        self.assertTrue(self.m.state()["rates_download"])
+        self.do("rates_download", on=False)
+        self.assertFalse(Settings(self.s.path)["rates_download"])
+
+    def test_counting_does_not_wait_for_a_download(self):
+        self.make()
+        asked, go = threading.Event(), threading.Event()
+        self.addCleanup(go.set)
+        self.m.rates.download = lambda allowed: (asked.set(), go.wait(30))
+        self.m.watch_rates()
+        self.assertTrue(asked.wait(5))
         self.do("start")
         self.until(lambda: not self.m.busy)
-        before = self.m.state()["bins"]
-        again = mod.Machine(sim.rig(()), self.s, Tally(self.m.tally.path), sim.SimRecogniser())
-        self.assertEqual(again.state()["bins"], before)
+        self.assertEqual(self.m.state()["totals"], {"EUR": "2"})
 
     def test_losing_the_screen_ends_the_job(self):
         self.make(speed=0.1)
