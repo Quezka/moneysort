@@ -6,7 +6,7 @@ Item {
     id: root
     default property alias content: holder.data
     property string moreText: ui.view.words.more
-    readonly property bool long: holder.childrenRect.height > height
+    readonly property bool overflows: holder.childrenRect.height > height
     readonly property bool atEnd: list.contentY >= list.contentHeight - list.height - 2
     property alias position: list.contentY
 
@@ -18,13 +18,13 @@ Item {
         contentHeight: holder.childrenRect.height
         boundsBehavior: Flickable.StopAtBounds
         flickableDirection: Flickable.VerticalFlick
-        interactive: root.long
+        interactive: root.overflows
         clip: true
         onContentHeightChanged: returnToBounds()
         Item { id: holder; width: list.width; height: childrenRect.height }
     }
     Rectangle {                                 // where in the list we are
-        visible: root.long
+        visible: root.overflows
         x: parent.width - Look.p(14)
         width: Look.p(6)
         color: "#8a8a8a"
@@ -34,7 +34,7 @@ Item {
     Key {
         id: more
         objectName: "more"
-        visible: root.long
+        visible: root.overflows
         anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
         height: Look.p(64)
         size: Look.f(24)
