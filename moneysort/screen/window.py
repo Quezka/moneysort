@@ -11,11 +11,12 @@ from PySide6.QtGui import QFont, QGuiApplication, QImage
 from PySide6.QtQuick import QQuickImageProvider, QQuickView
 
 from moneysort.screen.host import Host
-from moneysort.screen.text import advice, coin, date, number, t
+from moneysort.screen.journal import Journal
+from moneysort.screen.text import advice, coin, date, event, moment, number, t
 
 QML = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qml", "Main.qml")
 PAGES = {"count": "Counting", "move": "Move", "drop": "Drop place", "calibrate": "Calibrate", "rates": "Exchange rates",
-         "system": "System"}
+         "system": "System", "log": "Event log"}
 ASK = {     # what is asked before: (question, what follows, the button, command, arguments)
     "new_count": ("Start a new count?", "All counts go back to zero.", "New count", "new_count", {}),
     "reboot": ("Restart the machine?", "It takes about a minute.", "Restart", "system", {"what": "reboot"}),
@@ -38,7 +39,10 @@ WORDS = {   # the fixed texts of the pages, by the name QML uses
     "daily": "Download every day", "yes": "On", "no": "Off", "oneEuro": "One euro is", "save": "Save",
     "home": "Home the arm", "goLook": "Go above the pile", "pumpTest": "Test the pump", "newCount": "New count",
     "language": "Italiano", "restart": "Restart", "powerOff": "Power off",
+    "all": "All", "warnings": "Warnings", "alarms": "Alarms", "confirm": "Confirm alarms", "older": "Older",
+    "newEvents": "New events",
 }
+ALARMS = 2                      # shown at the top of the log page; the others are counted
 GOOD_S, BAD_S = 5, 9            # how long a message stays
 
 
@@ -74,6 +78,7 @@ class Screen(QObject):
         self._ask, self._next, self._next_at = None, None, 0.0
         self._lost, self._notice_n, self._note, self._fault, self._last_fault = 0, None, None, None, ""
         self._view = {}
+        self.journal = Journal()
         self._timers = []
         for ms, fn in ((40, self._poll), (1000, self._tick)):
             timer = QTimer(self, interval=ms)
@@ -121,6 +126,7 @@ class Screen(QObject):
     def open(self, page):
         self.released.emit()
         self.page, self.menu, self._ask = page, False, None
+        self.journal.show(page == "log")
         self.refresh()
 
     @Slot()
@@ -162,6 +168,7 @@ class Screen(QObject):
         self.refresh()                      # the clock, and messages that run out
 
     def _poll(self):
+        self.journal.poll()
         if self.link.poll():
             was, self.s = self.s, self.link.state
             eye = bool(self.s and self.s["camera"]["ok"])
@@ -250,11 +257,19 @@ class Screen(QObject):
         if step != self._next:
             self._next, self._next_at = step, time.monotonic()
         banner = self._banner(head)
+        log = s["events"] if s else None
+        self.journal.know(log, self.lang)
+        alarms = log["alarms"] if log else []
+        if self.page == "log" and alarms and not (self._note and time.monotonic() < self._note[2]):
+            banner = None                       # the page itself shows what is wrong
         idle = bool(s) and not s["running"] and not s["task"]
         free = idle and not s["estopped"]
         view = {
             "lang": self.lang, "page": self.page, "menu": self.menu, "title": tr(PAGES[self.page]),
-            "pages": [{"id": k, "name": tr(v)} for k, v in PAGES.items()],
+            "pages": [{"id": k, "name": tr(v) + (f" ({len(alarms)})" if k == "log" and alarms else "")}
+                      for k, v in PAGES.items()],
+            "alarms": self._alarms(alarms, tr), "alarmCount": len(alarms), "canConfirm": any(not a["acked"] for a in alarms),
+            "logFault": "" if log is None or log["ok"] else tr("The log cannot be saved: disk full?"),
             "head": tr(head), "line": cap(tr(line)),
             "act": tr(step[0]) if step else tr("Wait"), "canAct": step is not None,
             "calm": step is None or step[0] == "Pause",            # nothing is expected from the person
@@ -274,6 +289,19 @@ class Screen(QObject):
         if view != self._view:
             self._view = view
             self.changed.emit()
+
+    def _alarms(self, alarms, tr):
+        """The first few, for the top of the log page."""
+        out = []
+        for a in alarms[:ALARMS]:
+            today = a["t"][:10] == time.strftime("%Y-%m-%d")
+            since = a["t"][11:16] if today else moment(a["t"], self.lang)
+            note = (tr("Since {0}, confirmed" if a["acked"] else "Since {0}").format(since) if a["active"] else
+                    tr("Ended, to be confirmed"))
+            out.append({"text": event(a, self.lang), "note": note, "active": a["active"] and not a["acked"]})
+        if len(alarms) > ALARMS:
+            out[-1]["note"] += ". " + tr("{0} more alarms").format(len(alarms) - ALARMS)
+        return out
 
     def _coin_name(self, s, tr):
         if not s or not s["current"]:
@@ -367,6 +395,7 @@ class Window(QQuickView):
         self.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
         self.engine().addImageProvider("camera", self.ui.pictures)
         self.rootContext().setContextProperty("ui", self.ui)
+        self.rootContext().setContextProperty("journal", self.ui.journal)
         self.activeChanged.connect(lambda: None if self.isActive() else self.ui.released.emit())
         self.setSource(QUrl.fromLocalFile(QML))
         if self.status() != QQuickView.Status.Ready:
@@ -375,4 +404,5 @@ class Window(QQuickView):
     def shut(self):
         """Take the drawing down first: it still looks at `ui`."""
         self.setSource(QUrl())
+        self.ui.journal.close()
         self.host.close()

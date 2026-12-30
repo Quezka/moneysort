@@ -3,12 +3,15 @@
 A sentence without a translation is shown in English: better than nothing on a machine that needs help.
 """
 import re
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
+
+from moneysort.events import EVENTS, fill
 
 IT = {
     # pages
     "Counting": "Conteggio", "Move": "Muovi", "Drop place": "Deposito", "Calibrate": "Calibra",
-    "Exchange rates": "Cambi", "System": "Sistema", "Close": "Chiudi",
+    "Exchange rates": "Cambi", "System": "Sistema", "Event log": "Registro", "Close": "Chiudi",
     # the next step
     "Start": "Avvia", "Pause": "Pausa", "Resume": "Riprendi", "Motors on": "Accendi motori", "Home": "Azzera",
     "Wait": "Attendi",
@@ -112,6 +115,83 @@ IT = {
     "lost sight of the coin": "Moneta persa di vista", "the coin was not picked up": "La moneta non è stata presa",
     "no clear edge around the coin": "Bordo della moneta poco chiaro", "no room to move": "Non c'è spazio per muoversi",
     "the control program stopped: starting it again": "Il programma di controllo si è fermato: lo riavvio",
+    # event log: the page
+    "All": "Tutti", "Warnings": "Avvisi", "Alarms": "Allarmi", "Confirm alarms": "Conferma allarmi",
+    "Older": "Più vecchi", "New events": "Nuovi eventi", "Today": "Oggi", "No events": "Nessun evento",
+    "Info": "Info", "Warning": "AVVISO", "Alarm": "ALLARME", "Confirmed": "Confermato", "Ended": "Rientrato",
+    "Since {0}": "Da: {0}", "Since {0}, confirmed": "Da: {0}, confermato", "Ended, to be confirmed": "Rientrato, da confermare",
+    "{0} more alarms": "Altri allarmi: {0}", "The log cannot be saved: disk full?": "Non riesco a salvare il registro: disco pieno?",
+    "{0}, {1} more times": "{0}, altre {1} volte",
+    # event log: the sentences of events.py
+    "program started[, version {version}]": "programma avviato[, versione {version}]", "program closed": "programma chiuso",
+    "the program was cut off last time[: last event {last}]":
+    "l'ultima volta il programma si è interrotto[: ultimo evento {last}]",
+    "the program could not start: {why}": "il programma non è partito: {why}",
+    "the clock was changed by {seconds} s": "orologio cambiato di {seconds} s",
+    "{lost} events not recorded: too many at once": "{lost} eventi non registrati: troppi insieme",
+    "internal error: {why}": "errore interno: {why}",
+    "no signal from the screen: count paused": "schermo bloccato: conteggio in pausa", "screen closed": "schermo chiuso",
+    "the computer is too hot: {temp} °C": "computer troppo caldo: {temp} °C",
+    "the computer's power supply is too weak": "alimentazione del computer troppo debole",
+    "the computer's power supply was weak for a moment": "alimentazione del computer debole per un attimo",
+    "the computer has slowed itself down": "il computer ha rallentato da solo",
+    "the computer is back to full speed": "il computer è tornato alla velocità normale",
+    "the disk is nearly full: {free} GB free": "disco quasi pieno: {free} GB liberi",
+    "network lost": "rete persa", "network connected, IP {ip}": "rete collegata, IP {ip}",
+    "STOP pressed": "premuto STOP", "pressed: {button}": "premuto: {button}",
+    "{name}: {new}[, before {old}]": "{name}: {new}[, prima {old}]",
+    "count cleared: there were {coins} coins and {unknown} not recognised":
+    "conteggio azzerato: erano {coins} monete e {unknown} non riconosciute",
+    "not done: {why}": "non eseguito: {why}",
+    "homing started": "azzeramento iniziato", "homing finished in {seconds} s": "braccio azzerato in {seconds} s",
+    "homing interrupted after {seconds} s": "azzeramento interrotto dopo {seconds} s",
+    "homing failed: {why}": "azzeramento non riuscito: {why}",
+    "move started": "movimento iniziato", "move finished in {seconds} s": "movimento finito in {seconds} s",
+    "move interrupted after {seconds} s": "movimento interrotto dopo {seconds} s",
+    "move failed: {why}": "movimento non riuscito: {why}",
+    "calibration: looking for the coin": "calibrazione: cerco la moneta",
+    "calibration: coin seen in {seconds} s": "calibrazione: moneta vista in {seconds} s",
+    "calibration interrupted after {seconds} s": "calibrazione interrotta dopo {seconds} s",
+    "calibration failed: {why}": "calibrazione non riuscita: {why}",
+    "hand move started: {way}": "movimento a mano iniziato: {way}",
+    "hand move ended after {seconds} s: {way}": "movimento a mano finito dopo {seconds} s: {way}",
+    "end of travel reached: {joint}": "fine corsa raggiunto: {joint}",
+    "the motor commands are stuck": "comandi dei motori bloccati", "arm error: {why}": "errore del braccio: {why}",
+    "home switch pressed: {joint}": "finecorsa premuto: {joint}",
+    "home switch released: {joint}": "finecorsa rilasciato: {joint}",
+    "home switch unstable: {joint}, {changes} changes in {seconds} s":
+    "finecorsa instabile: {joint}, {changes} scatti in {seconds} s",
+    "camera connected[: {mode}]": "fotocamera collegata[: {mode}]", "camera mode: {mode}": "modo della fotocamera: {mode}",
+    "camera not connected": "fotocamera scollegata",
+    "count started": "conteggio iniziato", "count paused": "conteggio in pausa", "count resumed": "conteggio ripreso",
+    "count finished: {coins} coins in {seconds} s": "conteggio finito: {coins} monete in {seconds} s",
+    "count interrupted after {coins} coins": "conteggio interrotto dopo {coins} monete",
+    "the count ended with an error: {why}": "conteggio finito con un errore: {why}", "{why}": "{why}",
+    "coin {coin}: seen": "moneta {coin}: vista", "coin {coin}: picked up": "moneta {coin}: presa",
+    "coin {coin}: {why}": "moneta {coin}: {why}",
+    "coin {coin}: put back, maybe two together": "moneta {coin}: rimessa giù, forse erano due",
+    "coin {coin}: put down[, {what}]": "moneta {coin}: depositata[, {what}]",
+    "coin {coin}: counted[, {what}]": "moneta {coin}: contata[, {what}]",
+    "coin {coin}: {currency} {value}, {confidence}% sure, {seconds} s[, {cents} US cents]":
+    "moneta {coin}: {currency} {value}, sicura al {confidence}%, {seconds} s[, {cents} cent. USD]",
+    "coin {coin}: not recognised, {seconds} s[, {cents} US cents]":
+    "moneta {coin}: non riconosciuta, {seconds} s[, {cents} cent. USD]",
+    "coin {coin}: attempt {attempt}, {why}": "moneta {coin}: tentativo {attempt}, {why}",
+    "{number} exchange rates from {site}": "{number} cambi scaricati da: {site}",
+    "no exchange rates from {site}": "nessun cambio da: {site}",
+    "exchange rate {currency}: {new}[, before {old}]": "cambio {currency}: {new}[, prima {old}]",
+    "pump on": "pompa accesa", "pump off": "pompa spenta",
+    # event log: names inside the sentences
+    "elbow": "gomito", "shoulder": "spalla", "base": "base", "not recognised": "non riconosciuta",
+    "European Central Bank": "Banca Centrale Europea", "Bank of Italy": "Banca d'Italia",
+    "Speed of the moves": "velocità dei movimenti", "Nozzle and camera": "distanza tra ugello e fotocamera",
+    "Camera height": "altezza della fotocamera", "Place for coins not recognised": "deposito delle non riconosciute",
+    "Daily rate download": "download dei cambi", "Language": "lingua", "Italian": "italiano", "English": "inglese",
+}
+NAMES = {   # how the log calls what the program calls so
+    "ecb": "European Central Bank", "italy": "Bank of Italy", "pps": "Speed of the moves", "tool_offset_mm": "Nozzle and camera",
+    "touch_margin_mm": "Camera height", "drop_mm": "Drop place", "reject_mm": "Place for coins not recognised",
+    "rates_download": "Daily rate download", "language": "Language", "it": "Italian", "en": "English",
 }
 PATTERNS = [
     (r"cannot pick this coin: (.*)", "{0}"),
@@ -174,3 +254,39 @@ def date(iso, lang="it"):
     """"2026-12-30" -> "30 dic 2026"."""
     m = re.match(r"(\d{4})-(\d\d)-(\d\d)", iso or "")
     return f"{int(m[3])} {MONTHS[lang][int(m[2]) - 1]} {m[1]}" if m else iso or ""
+
+
+def moment(iso, lang="it"):
+    """"2026-12-30T14:31:07..." -> "30 dic 14:31"."""
+    d = datetime.fromisoformat(iso)
+    return f"{d.day} {MONTHS[lang][d.month - 1]} {d:%H:%M}"
+
+
+def _value(name, v, lang):
+    if isinstance(v, bool):
+        return t("On" if v else "Off", lang)
+    if isinstance(v, (int, float)):
+        return number(f"{v:.2g}" if name == "cents" else int(v) if v == int(v) else v, lang)
+    if isinstance(v, list):
+        return ("; " if v and not isinstance(v[0], str) else ", ").join(_value(name, x, lang) for x in v)
+    v = str(v or "")
+    if name == "last" and v:
+        return moment(v, lang)
+    if name == "what" and v != "not recognised":
+        return coin(v, lang)
+    if name in ("value", "old", "new") and v not in NAMES:
+        return number(v, lang)
+    out = t(NAMES.get(v, v), lang)
+    return out[0].lower() + out[1:] if name == "why" and out[1:2].islower() else out     # inside a sentence
+
+
+def event(e, lang="it"):
+    """The sentence of an event of the log (events.py) for the screen."""
+    v = e.get("v")
+    out = e["text"]
+    if e["code"] in EVENTS and isinstance(v, dict):
+        out = fill(t(EVENTS[e["code"]][2], lang), {k: _value(k, x, lang) for k, x in v.items()})
+    if e.get("times"):
+        out = t("{0}, {1} more times", lang).format(out, number(e["times"], lang))
+    out = re.sub(r"(\d) (?=(?:s|GB|°C|volte|cent\.)(?:\W|$))", "\\1\u00a0", out)       # a number stays with its unit
+    return out[:1].upper() + out[1:]

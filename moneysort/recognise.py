@@ -11,6 +11,7 @@ import http.client
 import json
 import os
 import ssl
+import threading
 import urllib.error
 import urllib.request
 
@@ -18,6 +19,7 @@ from moneysort.domain.coins import parse_answer
 
 URL = "https://api.deepseek.com/chat/completions"
 MODEL = "deepseek-flash"
+CENTS_IN, CENTS_OUT = 30, 120   # US cents per million tokens at the dear hours (pricing page of the API, 2026-12): a ceiling
 KEY_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "secrets", "deepseek.key")
 
 PROMPT = """You identify coins for a counting machine. The photo shows one coin from above, either side, any country, \
@@ -62,6 +64,7 @@ class DeepSeek:
         self._key = key
         self.model, self.timeout, self.thinking, self.url = model, timeout, thinking, url
         self.tokens = {"in": 0, "out": 0}           # used since start, for a cost estimate
+        self.last = threading.local()               # .cents = what the last question of this thread cost at most
 
     def body(self, jpeg, diameter_mm):
         size = f"Measured diameter: {diameter_mm:.1f} mm." if diameter_mm else "Diameter not measured."
@@ -80,6 +83,7 @@ class DeepSeek:
         }
 
     def identify(self, jpeg, diameter_mm=None):
+        self.last.cents = None
         key = self._key or load_key()
         req = urllib.request.Request(self.url, data=json.dumps(self.body(jpeg, diameter_mm)).encode(), headers={
             "Content-Type": "application/json", "Authorization": f"Bearer {key}"})
@@ -103,8 +107,10 @@ class DeepSeek:
         except (KeyError, IndexError, TypeError):
             raise Offline("recognition service sent an unreadable answer") from None
         usage = d.get("usage") or {}
-        self.tokens["in"] += usage.get("prompt_tokens") or 0
-        self.tokens["out"] += usage.get("completion_tokens") or 0
+        used = usage.get("prompt_tokens") or 0, usage.get("completion_tokens") or 0
+        self.tokens["in"] += used[0]
+        self.tokens["out"] += used[1]
+        self.last.cents = (used[0] * CENTS_IN + used[1] * CENTS_OUT) / 1e6 or None
         if finish == "insufficient_system_resource":
             raise Offline("recognition service busy")
         return parse_answer(text) if finish == "stop" else None

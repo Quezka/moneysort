@@ -26,6 +26,8 @@ The repo is the single source of truth:
 - **New** = `python3 -m moneysort` (service `moneysort`): `machine.py` (process that owns arm, camera and pump),
   `job.py` (counting cycle: every coin of the pile goes to ONE taught place, no sorting), `rates.py` (value in euro: ECB,
   then Bank of Italy, once a day, or typed in; exact decimals), `screen/` (Qt touchscreen), `recognise.py` (DeepSeek), `sim.py` (pretend hardware, `--sim`).
+  `events.py` = event log in `data/events/` (a JSON line per event, table `EVENTS` = every code; `add()` never blocks), `watch.py` = state
+  changes, the arm's log messages and the Pi turned into events, `screen/journal.py` = the page Registro. New event: a line in `EVENTS` and its Italian in `screen/text.py`.
   Settings, counts, rates and photos in `data/`, key in `secrets/` (both git-ignored; never print the key).
 - `/etc/moneysort-new-program` decides which one may run: both services (and `kiosk.sh`, `deploy.sh`) check it. The user
   changes it with `deploy/switch_to_new.sh` / `deploy/switch_to_old.sh`. A deploy never switches. See `docs/MACHINE.md`.

@@ -27,6 +27,7 @@ DEFAULTS = {
 class Settings:
     def __init__(self, path=os.path.join(DATA, "settings.json")):
         self.path = path
+        self.changed = None             # called with (key, old, new) after a change is saved
         self._v = {}
         try:
             with open(path) as f:
@@ -43,6 +44,7 @@ class Settings:
     def __setitem__(self, k, v):
         if k not in DEFAULTS:
             raise KeyError(k)
+        old = self[k]
         self._v[k] = v
         os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
         tmp = self.path + ".tmp"
@@ -51,3 +53,5 @@ class Settings:
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, self.path)
+        if self.changed and old != v:
+            self.changed(k, old, v)

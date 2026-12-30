@@ -14,7 +14,8 @@ try:
     from PySide6.QtCore import QEvent, QObject, QPointF, Qt, qInstallMessageHandler
     from PySide6.QtGui import QGuiApplication, QMouseEvent
 
-    from moneysort import machine, sim
+    from moneysort import events, machine, sim
+    from moneysort.screen import journal
     from moneysort.screen import text as texts
     from moneysort.screen import window
     from moneysort.screen.host import Host
@@ -32,7 +33,7 @@ except ImportError:
     QTest = None
 
 SIZES = ((1280, 800), (800, 480))
-PAGES = ("count", "move", "drop", "calibrate", "rates", "system")
+PAGES = ("count", "move", "drop", "calibrate", "rates", "system", "log")
 WORK = {"running": True, "phase": "picking", "target": (320.0, 240.0, 30.0), "current": "USD 0.25"}
 HELP = {"running": True, "waiting": True, "message": "cannot pick this coin: the coin was not picked up"}
 
@@ -530,11 +531,12 @@ class ScreenTest(unittest.TestCase):
         menu = self.ui.toggleMenu
         for step in (menu, menu, *(lambda p=p: self.ui.open(p) for p in ("move", "drop", "calibrate", "count")), menu,
                      lambda: self.ui.open("move"), lambda: self.ui.open("system"), lambda: self.ui.open("count"),
-                     lambda: self.ui.open("rates"), menu, lambda: self.ui.open("move")):
+                     lambda: self.ui.open("rates"), menu, lambda: self.ui.open("move"), lambda: self.ui.open("log"),
+                     lambda: self.ui.open("count")):
             step()
             t0 = time.monotonic()
             while time.monotonic() - t0 < 0.16:                 # longer than a fade
-                if self.ui.page in ("system", "rates"):
+                if self.ui.page in ("system", "rates", "log"):
                     self.assertIsNone(self.find("camera"))
                 else:                                           # there from the very first frame
                     self.assertEqual(self.w.grabWindow().pixelColor(*spot), normal, (self.ui.page, self.ui.menu))
@@ -587,6 +589,186 @@ class ScreenTest(unittest.TestCase):
         with unittest.mock.patch("moneysort.screen.host.ip_addr", return_value="?"):
             now = host_read()
         self.assertEqual((now["ip"], set(now)), ("", {"ip", "name", "user", "temp", "up"}))     # nothing secret
+
+    # --- the event log ------------------------------------------------------
+    def log(self, *codes, **change):
+        """The screen on the log page, with these events: a code, or (code, values)."""
+        if not getattr(self, "w", None):
+            self.make(**change)
+        for c in codes:
+            code, v = c if isinstance(c, tuple) else (c, {})
+            self.real.events.add(code, **v)
+        self.fresh()
+        if self.ui.page != "log":
+            self.ui.open("log")
+        self.read()
+
+    def fresh(self, **change):
+        self.assertTrue(self.real.events.flush())
+        self.update(events=self.real.events.state(), **change)
+
+    def read(self):
+        t0 = time.monotonic()
+        self.spin(0.05)
+        while (self.ui.journal._asking or not self.ui.journal._loaded) and time.monotonic() - t0 < 5:
+            self.spin(0.02)
+        self.spin(0.05)
+
+    def words(self):
+        """The sentences in the list, from the top."""
+        return [i.property("text").replace("\u00a0", " ") for i in sorted((i for i in self.items() if i.objectName() == "words"),
+                                                   key=lambda i: self.box(i)[1])]
+
+    def test_the_log_shows_the_newest_first(self):
+        self.log(("homing_done", {"seconds": 12.3}), ("recognised", {
+            "coin": 3, "currency": "USD", "value": "0.25", "confidence": 95, "seconds": 1.8, "cents": 0.0372}),
+            ("setting", {"name": "drop_mm", "old": None, "new": [262.0, 262.0, 120.0]}), ("coin_down", {"coin": 3, "what": "USD 0.25"}))
+        self.assertEqual(self.words()[:4], [
+            "Moneta 3: depositata, USD 0,25", "Deposito: 262; 262; 120",
+            "Moneta 3: USD 0,25, sicura al 95%, 1,8 s, 0,037 cent. USD", "Braccio azzerato in 12,3 s"])
+        self.log("network_lost")                                # while it is open
+        self.assertEqual(self.words()[0], "Rete persa")
+        self.update(language="en")
+        self.assertEqual(self.words()[0], "Network lost")
+
+    def test_the_log_filters(self):
+        self.log("pump_on", "network_lost", "pump_off")
+        self.real.events.alarm("camera_lost")
+        self.fresh()
+        self.read()
+        for name, want, marks in (("alarms", ["Fotocamera scollegata"], ["ALLARME"]), ("warnings", ["Rete persa"], ["AVVISO"])):
+            self.tap(self.find("filter-" + name))
+            self.read()
+            self.assertEqual((self.words(), [i.property("text") for i in self.items() if i.objectName() == "mark"]), (want, marks))
+            self.assertEqual([n for n in ("all", "warnings", "alarms") if self.find("filter-" + n).property("chosen")], [name])
+        self.tap(self.find("filter-all"))
+        self.read()
+        self.assertEqual(self.words()[:4], ["Fotocamera scollegata", "Pompa spenta", "Rete persa", "Pompa accesa"])
+
+    def test_alarms_are_confirmed_and_stay_until_they_end(self):
+        self.log()
+        self.assertFalse(self.find("confirm").property("on"))
+        self.assertEqual(self.find("menuKey").property("text"), "Menu")
+        self.real.events.alarm("camera_lost")
+        self.fresh(camera={"ok": False, "error": "gone", "desc": None})
+        self.assertEqual((self.shown("alarmText"), self.shown("alarmNote")[:4]), ("Fotocamera scollegata", "Da: "))
+        self.assertIsNone(self.find("banner"))                  # not said twice
+        self.assertEqual(self.find("menuKey").property("text"), "Menu (1)")
+        self.tap(self.find("confirm"))
+        self.assertEqual(self.link.sent[-1], ("ack_alarms", {}))
+        self.real.do({"do": "ack_alarms"})
+        self.fresh()
+        self.assertIn("confermato", self.shown("alarmNote"))
+        self.assertFalse(self.find("confirm").property("on"))
+        self.real.events.clear("camera_lost")
+        self.fresh()
+        self.assertIsNone(self.find("alarm"))
+        self.read()
+        self.assertEqual([i.property("text") for i in self.items() if i.objectName() == "mark"][:3], ["Rientrato", "Confermato", "ALLARME"])
+        for code in ("hot", "disk_full", "arm_fault"):
+            self.real.events.alarm(code, temp=81, free=0.4)
+        self.fresh()
+        self.assertEqual(sum(i.objectName() == "alarm" for i in self.items()), 2)
+        self.assertTrue(any("Altri allarmi: 1" in i.property("text") for i in self.texts()))
+
+    def test_an_empty_log(self):
+        self.log()
+        self.tap(self.find("filter-alarms"))
+        self.read()
+        self.assertEqual((self.words(), self.shown("logNote")), ([], "Nessun evento"))
+        for name in ("older", "newest", "dayBack", "dayForward"):
+            self.assertFalse(self.find(name).property("on"), name)
+        self.update(events={"folder": "/nowhere/at/all", "n": 5, "ok": False, "alarms": []})
+        self.read()
+        self.assertEqual(self.shown("logNote"), "Nessun evento")
+        self.assertTrue(any("Non riesco a salvare" in i.property("text") for i in self.texts()))
+
+    def test_a_busy_log_is_read_a_page_at_a_time_and_stands_still(self):
+        self.make()
+        with unittest.mock.patch.object(events, "read", wraps=events.read) as asked:
+            self.log(*(("coin_seen", {"coin": n}) for n in range(1, 3001)))
+            rows = self.ui.journal.rows
+            self.assertEqual(rows.rowCount(), journal.PAGE)
+            self.assertEqual(self.words()[0], "Moneta 3.000: vista")
+            for _ in range(12):
+                last = self.words()
+                self.tap(self.find("older"))
+                self.read()
+                self.assertTrue(set(last) & set(self.words()))          # nothing is jumped over
+            self.assertTrue(journal.PAGE < rows.rowCount() < 400, rows.rowCount())
+            self.assertTrue(all(c.args[3] == journal.PAGE for c in asked.call_args_list))
+        before = self.words()
+        for n in range(5):
+            self.log(("coin_seen", {"coin": 9000 + n}))
+            self.assertEqual(self.words(), before)
+        self.assertEqual(self.find("newest").property("text"), "Nuovi eventi")
+        self.tap(self.find("newest"))
+        self.read()
+        self.assertEqual((self.words()[0], self.find("newest").property("text")), ("Moneta 9.004: vista", "Torna all'inizio"))
+        self.assertEqual(rows.rowCount(), journal.PAGE)
+        self.ui.open("count")
+        self.assertEqual(rows.rowCount(), 0)
+
+    def test_dragging_the_log(self):
+        self.log(*(("coin_seen", {"coin": n}) for n in range(1, 200)))
+        row = [i for i in self.items() if i.objectName() == "event"][4]
+        p = self.middle(row)
+        self.press(row)
+        for dy in range(0, 240, 20):
+            self.slide(QPointF(p.x(), p.y() - dy))
+            self.spin(0.01)
+        self.log(("coin_seen", {"coin": 5000}))                 # comes while the finger is on the list
+        self.assertNotIn("Moneta 5.000: vista", self.words())
+        self.release(row)
+        self.spin(0.3)
+        self.assertGreater(self.find("list").property("contentY"), 50)
+        self.assertEqual(self.link.sent, [])
+
+    def test_choosing_the_day(self):
+        self.make()
+        folder = self.real.events.folder
+        os.makedirs(folder, exist_ok=True)
+        for day, code in (("2026-01-05", "pump_on"), ("2026-01-02", "network_lost")):
+            with open(os.path.join(folder, day + ".jsonl"), "w") as f:
+                f.write('{"t":"%sT10:11:12.000+01:00","level":"info","source":"pump","code":"%s","text":"x","v":{}}\n' % (day, code))
+        self.log("pump_off")
+        seen = []
+        for step in ("dayBack", "dayBack", "dayForward", "dayForward"):
+            self.tap(self.find(step))
+            self.read()
+            seen.append((self.shown("day"), self.words()[0]))
+        self.assertEqual(seen, [("5 gen", "Pompa accesa"), ("2 gen", "Rete persa"), ("5 gen", "Pompa accesa"), ("Oggi", "Pompa spenta")])
+        self.assertFalse(self.find("dayForward").property("on"))
+
+    def test_every_event_fits_on_its_page(self):
+        """Every sentence of the log, with long values, on both screens and in both languages."""
+        v = {"why": "the coin is out of reach: move it 30 to 33 cm from the base", "seconds": 1234.5, "coin": 1234, "cents": 0.0372,
+             "coins": 12345, "unknown": 123, "currency": "USD", "value": "0.25", "confidence": 95, "button": "Go to the drop place",
+             "name": "reject_mm", "old": [-262.1, 262.2, 120.3], "new": [262.0, -262.0, 120.0], "joint": "shoulder", "changes": 123,
+             "mode": "colour 640x480@6 (USB2)", "way": ["Out", "Left", "Down"], "what": "USD 0.25", "attempt": 3, "number": 160,
+             "site": "ecb", "temp": 85, "free": 0.9, "ip": "192.168.178.123", "last": "2026-12-30T14:31:07.000+01:00", "lost": 1234,
+             "version": "ba4cda3"}
+        for size in SIZES:
+            self.make(size)
+            for code in events.EVENTS:
+                self.real.events.add(code, **v)
+            for code in ("needs_help", "homing_failed", "hot"):
+                self.real.events.alarm(code, **v)
+            self.log()
+            for lang in ("it", "en"):
+                self.update(language=lang)
+                self.tap(self.find("newest"))
+                for _ in range(60):
+                    self.read()
+                    self.check(*((22, 60) if size[0] == 1280 else (14, 36)), False)
+                    for text in self.words():
+                        self.assertNotRegex(text, r"[{}\[\]?]")
+                    if not self.find("older").property("on"):
+                        break
+                    self.tap(self.find("older"))
+                else:
+                    self.fail("no end")
+                self.assertGreater(self.ui.journal.rows.rowCount(), len(events.EVENTS))
 
     # --- readable by somebody who sees poorly -------------------------------
     def states(self):
@@ -713,12 +895,13 @@ class ScreenTest(unittest.TestCase):
 
     def test_every_fixed_text_has_italian(self):
         same = {"Base", "Italiano"}
-        fixed = [*window.WORDS.values(), *window.PAGES.values(), *(x for a in window.ASK.values() for x in a[:3]),
+        fixed = [*window.WORDS.values(), *journal.MARKS.values(), *journal.PHASES.values(), *texts.NAMES.values(),
+                 *(e[2] for e in events.EVENTS.values()), "No events", "Today", *window.PAGES.values(), *(x for a in window.ASK.values() for x in a[:3]),
                  *(todo for _pattern, todo in texts.ADVICE)]
         with open(window.__file__) as f:
             tree = ast.parse(f.read())
         for n in ast.walk(tree):                                # what is written directly in window.py
-            if isinstance(n, ast.FunctionDef) and n.name in ("_state", "_banner", "_hint", "_money", "_service", "_pi", "refresh"):
+            if isinstance(n, ast.FunctionDef) and n.name in ("_state", "_banner", "_hint", "_money", "_service", "_pi", "refresh", "_alarms"):
                 fixed += [c.value for c in ast.walk(n) if isinstance(c, ast.Constant) and isinstance(c.value, str)
                           and c.value != ast.get_docstring(n) and re.match(r"[A-Z][a-z]+( |$)", c.value)]
         self.assertGreater(len(fixed), 90)
@@ -757,6 +940,15 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(texts.coin("GBP 1 (out of use)"), "GBP 1, fuori corso")
         self.assertEqual((texts.coin("USD 0.25"), texts.coin("?"), texts.date("2026-05-01"), texts.date("2026-05-01", "en")),
                          ("USD 0,25", "?", "1 mag 2026", "1 May 2026"))
+
+    def test_events_in_words(self):
+        e = {"code": "travel_limit", "text": "x", "v": {"joint": "elbow"}, "times": 12}
+        self.assertEqual((texts.event(e).replace("\u00a0", " "), texts.event(e, "en")),
+                         ("Fine corsa raggiunto: gomito, altre 12 volte", "End of travel reached: elbow, 12 more times"))
+        self.assertEqual(texts.event({"code": "from the future", "text": "something new", "v": {}}), "Something new")
+        self.assertEqual(texts.event({"code": "camera_on", "text": "", "v": {"mode": None}}), "Fotocamera collegata")
+        self.assertEqual(texts.event({"code": "setting", "text": "", "v": {"name": "rates_download", "old": True, "new": False}}),
+                         "Download dei cambi: No, prima Sì")
 
     def test_a_dead_machine_is_started_again(self):
         link = Link(target=dies)

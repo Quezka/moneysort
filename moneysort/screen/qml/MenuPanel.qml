@@ -4,7 +4,7 @@ import "."
 Rectangle {
     id: menu
     color: Look.ground
-    readonly property int row: Math.floor((height - Look.p(48) - 5 * Look.gap) / 6)
+    readonly property int row: Math.floor((height - Look.p(48) - (ui.view.pages.length - 1) * Look.gap) / ui.view.pages.length)
     MultiPointTouchArea { anchors.fill: parent }        // a finger between two buttons touches nothing behind them
     Repeater {
         model: ui.view.pages

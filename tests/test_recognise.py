@@ -55,6 +55,7 @@ class DeepSeekTest(unittest.TestCase):
         self.assertIn("22.3 mm", body["messages"][1]["content"][0]["text"])
         self.assertTrue(body["messages"][1]["content"][1]["image_url"]["url"].startswith("data:image/jpeg;base64,"))
         self.assertEqual(self.r.tokens, {"in": 700, "out": 40})
+        self.assertAlmostEqual(self.r.last.cents, 0.0258)       # US cents, at the dear hours
 
     def test_unsure_blank_or_cut_off_is_none(self):
         good = '{"known":true,"currency":"USD","amount":"0.25","in_use":true,"confidence":0.9}'

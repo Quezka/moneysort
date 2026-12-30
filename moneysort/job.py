@@ -28,6 +28,7 @@ import numpy as np
 
 from moneysort.domain import centering, eye, kinematics
 from moneysort.domain.kinematics import JointAngles, Point
+from moneysort.events import Silent
 from moneysort.measure import crop_jpeg, measure
 from moneysort.recognise import Offline, Refused
 
@@ -68,10 +69,12 @@ class Doubt(Skip):
 
 
 class CoinJob:
-    def __init__(self, rig, settings, tally, recogniser, photos=None):
+    def __init__(self, rig, settings, tally, recogniser, photos=None, events=None):
         self.rig, self.arm, self.cam, self.grip = rig, rig.arm, rig.camera, rig.gripper
         self.set, self.tally, self.recogniser = settings, tally, recogniser
         self.photos = photos                      # directory for the close-ups, or None
+        self.events = events or Silent()
+        self._n = self._done = 0                  # coins tried and coins finished in this count, for the log
         self.phase, self.message = "idle", ""     # shown on the screen
         self.current = None                       # label of the coin in hand
         self.target = None                        # (px, py, r) of the chosen coin while the arm stands still
@@ -164,15 +167,22 @@ class CoinJob:
 
     # --- run ----------------------------------------------------------------
     def _run(self):
+        self._n = self._done = 0
+        t0 = time.monotonic()
+        self.events.clear("job_error", acked=True)
+        self.events.add("job_start")
         try:
             self._high = self._high_pose()
             self._look_pose = Point(self.set["look_mm"][0], 0.0, self.set["look_mm"][1])
             self.message = (self._move_all if self.grip else self._count)() or "done"
+            self.events.add("job_done", coins=self._done, seconds=round(time.monotonic() - t0), message=self.message)
         except Stopped:
             self.message = "stopped"
+            self.events.add("job_stopped", coins=self._done)
         except Exception as e:
             log.exception("job failed")
             self.message = f"error: {e}"
+            self.events.alarm("job_error", latched=True, why=str(e) or type(e).__name__)
         finally:
             self._let_go()
             self.phase, self.current, self.target, self.waiting = "idle", None, None, False
@@ -189,16 +199,23 @@ class CoinJob:
 
     def _wait(self, message):
         self.message, self.waiting = message, True
+        if message == "paused":
+            self.events.add("job_paused")
         while not self._go.wait(0.1):
             self._check()
         self.waiting, self.message = False, ""
+        self.events.add("job_resumed")
         self._top = None                           # they may have added coins meanwhile
         self._check()
 
     def _trouble(self, message):
         log.warning("needs a person: %s", message)
         self._go.clear()
-        self._wait(message)
+        self.events.alarm("needs_help", why=message)
+        try:
+            self._wait(message)
+        finally:
+            self.events.clear("needs_help", acked=True)
 
     def _sleep(self, s):
         if self._stop.wait(s):
@@ -414,15 +431,30 @@ class CoinJob:
         return crop_jpeg(img, m)
 
     # --- asking -------------------------------------------------------------
-    def _ask(self, jpeg, mm):
+    def _ask(self, jpeg, mm, n=0):
         for i in range(RETRIES):
+            t0 = time.monotonic()
             try:
-                return self.recogniser.identify(jpeg, mm)
-            except Offline:
+                who = self.recogniser.identify(jpeg, mm)
+                self._answered(who, n, mm, time.monotonic() - t0)
+                return who
+            except Refused as e:
+                self.events.add("recognise_failed", coin=n, attempt=i + 1, why=str(e))
+                raise
+            except Offline as e:
+                self.events.add("recognise_failed", coin=n, attempt=i + 1, why=str(e))
                 if i + 1 == RETRIES or self._stop.wait(self.set["settle_s"] * 4 * (i + 1)):
                     raise
 
-    def _answer(self, future, jpeg, mm):
+    def _answered(self, who, n, mm, seconds):
+        cents = getattr(getattr(self.recogniser, "last", None), "cents", None)
+        what = {"coin": n, "seconds": round(seconds, 1), "cents": cents, "mm": round(mm, 1)}
+        if who:
+            what.update(currency=who.currency, value=format(who.amount, "f"), confidence=round(who.confidence * 100),
+                        in_use=who.in_use)
+        self.events.add("recognised" if who else "unrecognised", **what)
+
+    def _answer(self, future, jpeg, mm, n=0):
         """Wait for the answer. Without one the machine pauses, still holding the coin: it never guesses."""
         while True:
             try:
@@ -432,7 +464,7 @@ class CoinJob:
                 return who, self._save(jpeg, mm, who)
             except (Offline, Refused) as e:
                 self._trouble(str(e))
-                future = self._pool.submit(self._ask, jpeg, mm)
+                future = self._pool.submit(self._ask, jpeg, mm, n)
 
     def _save(self, jpeg, mm, who):
         """Keep the close-up and the answer. Returns the photo's name, None if it was not kept."""
@@ -456,6 +488,7 @@ class CoinJob:
             self.tally.add(who.key)
         else:
             self.tally.add_unknown(photo)
+        self._done += 1
 
     # --- holding ------------------------------------------------------------
     def _take(self):
@@ -518,11 +551,13 @@ class CoinJob:
                 fails, missed, self._doubted = 0, [], False
             except Doubt as e:
                 self._doubted = True
+                self.events.add("coin_doubt", coin=self._n, why=str(e))
                 log.info("coin put back: %s", e)
             except Skip as e:
                 self._let_go()
                 fails += 1
                 missed.append(place)
+                self.events.add("coin_lost", coin=self._n, why=str(e))
                 log.info("coin not done (%d in a row): %s", fails, e)
                 if fails >= MAX_FAILS:
                     fails, missed = 0, []
@@ -538,14 +573,20 @@ class CoinJob:
                   and all(math.dist(self._place(c), m) > 10 for m in missed)]
         return centering.pick_target(others or coins, self._optics()[0])
 
+    def _saw(self, coin):
+        self._n += 1
+        x, y = self._place(coin)
+        self.events.add("coin_seen", coin=self._n, x=round(x), y=round(y))
+
     def _one(self, coin):
+        self._saw(coin)
         self.phase = "centring"
         if self._turn is None:
             coin = self._learn(coin)
         coin = self._centre(coin)
         self.phase = "photo"
         coin, jpeg, mm = self._photograph(coin)
-        future = self._pool.submit(self._ask, jpeg, mm)        # the arm works while the model thinks
+        future = self._pool.submit(self._ask, jpeg, mm, self._n)   # the arm works while the model thinks
         self._new_picture(2)                                   # the stream restarted for the sharp picture: `frame` must
         frame = self.cam.frame()                               # have the same exposure as the one taken after the pick
         if frame is None:
@@ -574,8 +615,9 @@ class CoinJob:
             self._put_back(place, over)
             raise Doubt(f"the pile sank {now - depth:.1f} mm, maybe two coins came up together")
 
+        self.events.add("coin_picked", coin=self._n)
         self.phase = "identifying"
-        who, photo = self._answer(future, jpeg, mm)
+        who, photo = self._answer(future, jpeg, mm, self._n)
         self.current = who.label if who else "?"
         self.phase = "dropping"
         spot = Point(*(not who and self.set["reject_mm"] or self.set["drop_mm"]))
@@ -586,6 +628,7 @@ class CoinJob:
         self._move(spot, settle=False)
         self._check()
         self._let_go()
+        self.events.add("coin_down", coin=self._n, what=who.label if who else "not recognised")
         self._record(who, photo)
         self._sleep(self.set["settle_s"])                      # let it fall
         self._move(high, settle=False)
@@ -613,17 +656,20 @@ class CoinJob:
         for c in coins:
             self._gate()
             self.phase = "photo"
+            self._saw(c)
             try:
                 _, jpeg, mm = self._photograph(self._centre(c))
-                asked.append((self._pool.submit(self._ask, jpeg, mm), jpeg, mm))
+                asked.append((self._pool.submit(self._ask, jpeg, mm, self._n), jpeg, mm, self._n))
             except Skip as e:
                 log.info("coin not photographed: %s", e)
                 missed += 1
+                self.events.add("coin_lost", coin=self._n, why=str(e))
             self._move(self._look_pose)
         self.phase = "identifying"
         answers = [self._answer(*a) for a in asked]            # all of them before counting any
-        for answer in answers:
-            self._record(*answer)
+        for (*_, n), (who, photo) in zip(asked, answers):
+            self._record(who, photo)
+            self.events.add("coin_counted", coin=n, what=who.label if who else "not recognised")
         for _ in range(missed):
             self.tally.add_unknown()
 

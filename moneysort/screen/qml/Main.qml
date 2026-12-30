@@ -10,7 +10,7 @@ Rectangle {
     readonly property var v: ui.view
     readonly property int column: Look.p(400)
     readonly property int bar: Look.p(140)
-    readonly property bool wide: v.page === "system" || v.page === "rates"      // pages without the camera
+    readonly property bool wide: v.page === "system" || v.page === "rates" || v.page === "log"      // pages without the camera
 
     Binding { target: Look; property: "u"; value: Math.min(root.width / 1280, root.height / 800) }
 
@@ -90,6 +90,7 @@ Rectangle {
             }
             SystemPage { anchors.fill: parent; visible: root.v.page === "system"; column: root.column; objectName: "page-system" }
             RatesPage { anchors.fill: parent; visible: root.v.page === "rates"; column: root.column; objectName: "page-rates" }
+            LogPage { anchors.fill: parent; visible: root.v.page === "log"; column: root.column; cover: banner.visible ? banner.height : 0; objectName: "page-log" }
 
             MenuPanel {
                 objectName: "menu"
@@ -135,7 +136,7 @@ Rectangle {
             width: Look.p(180)
             quiet: true
             size: Look.f(30)
-            text: root.v.menu ? root.v.words.close : "Menu"
+            text: root.v.menu ? root.v.words.close : root.v.alarmCount > 0 ? "Menu (" + root.v.alarmCount + ")" : "Menu"
             onClicked: ui.toggleMenu()
         }
         Key {

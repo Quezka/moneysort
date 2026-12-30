@@ -15,17 +15,25 @@ from types import SimpleNamespace
 
 from moneysort.domain import kinematics
 from moneysort.domain.kinematics import JointAngles, Point
+from moneysort.events import Events
 from moneysort.job import CoinJob, Stopped
 from moneysort.rates import Rates
 from moneysort.recognise import DeepSeek
-from moneysort.settings import DATA, Settings
+from moneysort.settings import DATA, ROOT, Settings
 from moneysort.tally import Tally
+from moneysort.watch import ArmLog, PiWatch, Watch
 
 log = logging.getLogger("moneysort.machine")
 
 STATE_S, PICTURE_S = 0.2, 0.15
 QUIET_S = 5.0                # the screen sends something every second; after this long it is frozen
 JOG_MM_S = 80.0
+PRESSED = {     # commands that are a button, by the name on it; the others are noted by what they change
+    "enable": "Motors on", "home": "Home", "start": "Start", "pause": "Pause", "resume": "Resume",
+    "go_look": "Go above the pile", "go_drop": "Go to the drop place", "save_drop": "Save this place",
+    "calibrate_look": "Look at the coin", "calibrate_touch": "Save the touch", "pump": "Test the pump",
+    "new_count": "New count", "reboot": "Restart", "poweroff": "Power off",
+}
 
 
 class Refusal(Exception):
@@ -33,14 +41,22 @@ class Refusal(Exception):
 
 
 class Machine:
-    def __init__(self, rig, settings=None, tally=None, recogniser=None, photos=None, system=None, rates=None):
+    def __init__(self, rig, settings=None, tally=None, recogniser=None, photos=None, system=None, rates=None,
+                 events=None):
         self.rig, self.arm = rig, rig.arm
         self.set = settings or Settings()
         self.tally = tally or Tally(os.path.join(DATA, "tally.jsonl"))
         self.rates = rates or Rates(os.path.join(os.path.dirname(os.path.abspath(self.set.path)), "rates.json"))
+        folder = os.path.dirname(os.path.abspath(self.set.path))
+        self.events = events or Events(os.path.join(folder, "events"))
+        if not events:
+            self.events.begin(version())
+        self.rates.events = self.events
+        self.set.changed = lambda key, old, new: self.events.add("setting", name=key, old=old, new=new)
+        self.watch, self._arm_log = Watch(self.events), ArmLog(self.events)
         self._closing = threading.Event()
         self.recogniser = recogniser or DeepSeek()
-        self.job = CoinJob(rig, self.set, self.tally, self.recogniser, photos)
+        self.job = CoinJob(rig, self.set, self.tally, self.recogniser, photos, self.events)
         self._system = system or (lambda what: subprocess.Popen(["sudo", "-n", "systemctl", what]))
         self._task, self._task_name = None, None
         self._seen = None                       # the coin observed in calibration step 1
@@ -57,9 +73,13 @@ class Machine:
         try:
             if fn is None:
                 raise Refusal(f"unknown command {name!r}")
+            button = cmd.get("what") if name == "system" else name
+            if button in PRESSED:
+                self.events.add("op_" + button, button=PRESSED[button])
             fn(**{k: v for k, v in cmd.items() if k != "do"})
         except Exception as e:
             log.warning("command %s refused: %s", name, e)
+            self.events.add("refused", again=3, why=str(e) or type(e).__name__)
             self.tell(str(e) or type(e).__name__, bad=True)
 
     def tell(self, text, bad=False):
@@ -78,17 +98,28 @@ class Machine:
         """Moves take seconds; run them aside so that STOP is always heard."""
         self._free()
 
+        t0 = time.monotonic()
+
+        def note(how):
+            self.events.add(f"{name}_{how}", seconds=round(time.monotonic() - t0, 1))
+
         def run():
+            if name == "homing":                            # tried again: this time decides
+                self.events.clear("homing_failed", acked=True)
+            self.events.add(f"{name}_start")
             try:
                 fn()
                 if self.arm.status()["estopped"]:
+                    note("stopped")
                     return                              # a stopped move ends quietly: do not call it done
+                note("done")
                 if done:
                     self.tell(done)
             except Stopped:
-                pass
+                note("stopped")
             except Exception as e:
                 log.warning("%s failed: %s", name, e)
+                (self.events.alarm if name == "homing" else self.events.add)(f"{name}_failed", why=str(e) or type(e).__name__)
                 self.tell(str(e) or type(e).__name__, bad=True)
         self._task_name = name
         self._task = threading.Thread(target=run, daemon=True, name=name)
@@ -100,6 +131,8 @@ class Machine:
         if self.rig.gripper:
             self.rig.gripper.release()
         self._seen = None
+        self.events.add("op_stop")
+        self.watch.hand_over()
         self.tell("stopped: motors off", bad=True)
 
     def _do_enable(self):
@@ -128,6 +161,8 @@ class Machine:
             self.arm.jog(cart=[x * JOG_MM_S for x in v[:3]], arm_frame=True)
         else:
             self.arm.jog(rates={"z": v[3] * 15, "y": v[4] * 8, "x": v[5] * 8})
+        names = (("Out", "In"), ("Left", "Right"), ("Up", "Down"), ("Base",) * 2, ("Shoulder",) * 2, ("Elbow",) * 2)
+        self.watch.hand([n[x < 0] for x, n in zip(v, names) if x])
 
     def _tip(self):
         j = self.arm.status()["joints"]
@@ -201,10 +236,17 @@ class Machine:
     def _do_new_count(self):
         """Count from zero, for when the counted coins have been taken away."""
         self._free()
+        coins, totals, unknown = sum(r["count"] for r in self.tally.rows()), self.tally.totals(), self.tally.unknown
         self.tally.reset()
+        self.events.add("count_cleared", coins=coins, unknown=unknown, totals=totals)
+
+    def _do_ack_alarms(self):
+        self.events.acknowledge()
 
     def _do_save_rate(self, currency, value):
+        old = self.rates.rate(currency) if isinstance(currency, str) else None
         self.rates.save(currency, value)
+        self.events.add("rate_typed", currency=currency, old=old and str(old[0]), new=str(self.rates.rate(currency)[0]))
         self.tell("exchange rate saved")
 
     def _do_rates_download(self, on):
@@ -230,6 +272,9 @@ class Machine:
         j, tip = st["joints"], self._tip()
         with self._lock:
             notice = dict(self._notice)
+        cam, grip = self.rig.camera, self.rig.gripper
+        self.watch.look(st["home"], cam.ok, cam.desc, cam.error, bool(grip and grip.gripping), st["moving"],
+                        task == "homing")
         return {
             "running": self.job.running, "waiting": self.job.waiting, "phase": self.job.phase, "task": task,
             "message": self.job.message, "current": self.job.current, "target": self.job.target,
@@ -244,13 +289,18 @@ class Machine:
             "rows": self.tally.rows(), "unknown": self.tally.unknown, "totals": self.tally.totals(),
             "euro": self.rates.euro(*self.tally.exchangeable()), "rates_download": self.set["rates_download"],
             "drop_taught": self.set["drop_mm"] is not None,
-            "language": self.set["language"], "notice": notice,
+            "language": self.set["language"], "notice": notice, "events": self.events.state(),
         }
 
     def watch_rates(self):
         """Keep the exchange rates fresh, aside. Only the real machine does it: never a test or a simulation."""
         threading.Thread(target=self.rates.keep_fresh, args=(lambda: self.set["rates_download"], self._closing),
                          daemon=True, name="rates").start()
+
+    def watch_pi(self):
+        """Note when the computer gets hot, weak, full or loses the network. Only on the real machine."""
+        threading.Thread(target=PiWatch(self.events).run, args=(self.events.folder, self._closing), daemon=True,
+                         name="pi").start()
 
     def close(self):
         self._closing.set()
@@ -262,6 +312,8 @@ class Machine:
         if self.rig.gripper:
             self.rig.gripper.close()
         self.arm.close()
+        self._arm_log.off()
+        self.events.close()
 
 
 def serve(conn, machine):
@@ -277,8 +329,9 @@ def serve(conn, machine):
                     msg["state"], next_state = machine.state(), now + STATE_S
                 if now >= next_picture:
                     msg["picture"], next_picture = machine.rig.camera.jpeg(), now + PICTURE_S
-            except Exception:
+            except Exception as e:
                 log.exception("could not read the state")
+                machine.events.add("internal_error", again=5, why=str(e) or type(e).__name__)
                 next_state = now + 1
                 continue
             if msg:
@@ -295,12 +348,28 @@ def serve(conn, machine):
                 heard = time.monotonic()
             elif time.monotonic() - heard > QUIET_S and machine.job.running and machine.job._go.is_set():
                 log.error("nothing from the screen: pausing")
+                machine.events.add("screen_silent")
                 machine.job.pause()
     except (EOFError, OSError):
         log.warning("the screen is gone: ending")
+        machine.events.add("screen_closed")
     finally:
         done.set()
         machine.close()
+
+
+def version():
+    """The commit this program is from, or ""."""
+    git = os.path.join(ROOT, ".git")
+    try:
+        with open(os.path.join(git, "HEAD")) as f:
+            head = f.read().strip()
+        if head.startswith("ref: "):
+            with open(os.path.join(git, head[5:])) as f:
+                head = f.read().strip()
+        return head[:7]
+    except OSError:
+        return ""
 
 
 def real_rig(settings):
@@ -331,7 +400,15 @@ def main(conn, simulated=False):
         for currency, value in (("USD", "1.10"), ("RUB", "90")):       # pretend rates; the yen shows a missing one
             machine.rates.save(currency, value)
     else:
-        s = Settings()
-        machine = Machine(real_rig(s), s, photos=os.path.join(DATA, "photos"))
+        events = Events(os.path.join(DATA, "events"))
+        events.begin(version())
+        try:
+            s = Settings()
+            machine = Machine(real_rig(s), s, photos=os.path.join(DATA, "photos"), events=events)
+        except Exception as e:
+            events.alarm("start_failed", latched=True, why=str(e) or type(e).__name__)
+            events.close(clean=False)
+            raise
         machine.watch_rates()
+        machine.watch_pi()
     serve(conn, machine)

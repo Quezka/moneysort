@@ -77,6 +77,18 @@ For each coin the camera stops its normal picture, takes one sharp photo and sta
 
 The live picture stands still meanwhile. If the sharp photo fails, the normal picture is used.
 
+## The event log (Registro)
+
+Menu, then **Registro**: everything that happened, newest first, with its time: buttons pressed, homing, moves, coins, camera,
+home switches, pump, exchange rates, faults. It stays after a restart.
+
+- **Avvisi** and **Allarmi** show only those. The arrows at the top choose the day.
+- An alarm stays at the top of the page, and as a number beside Menu, until its reason is gone. **Conferma allarmi** means "I have seen it".
+- While you read further down the list stands still. **Nuovi eventi** takes you to what came meanwhile.
+
+The files are in `data/events/`, one per day, one line per event. About 30 days are kept, at most 40 MB. After a power cut the last
+half a minute can be missing. The recognition key and pictures are never in them.
+
 ## If something is wrong
 
 | Problem | Do this |

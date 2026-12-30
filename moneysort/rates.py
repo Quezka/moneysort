@@ -19,6 +19,7 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from xml.etree import ElementTree
 
+from moneysort.events import Silent
 from moneysort.settings import DATA
 
 log = logging.getLogger("moneysort.rates")
@@ -82,6 +83,7 @@ class Rates:
     def __init__(self, path=os.path.join(DATA, "rates.json"), sites=SITES, timeout=20.0):
         self.path, self.sites, self.timeout = path, sites, timeout
         self._lock = threading.Lock()               # held while writing only: reading never waits
+        self.events = Silent()
         self._retry = {}                            # site -> when it may be asked again
         self._v = {}                                # source -> {"got": day, "rates": {currency: [rate, date]}}
         try:
@@ -128,9 +130,11 @@ class Rates:
                 if allowed():
                     self._store(source, rates)
                     log.info("%d rates from %s", len(rates), source)
+                    self.events.add("rates_loaded", number=len(rates), site=source)
             except Exception as e:                      # whatever the site sends, the machine goes on
                 self._retry[source] = time.monotonic() + RETRY_S
                 log.warning("no rates from %s: %s", source, e)
+                self.events.add("rates_failed", site=source, why=str(e) or type(e).__name__)
 
     def keep_fresh(self, allowed, stop):
         """Body of the download thread, until the event `stop`."""
