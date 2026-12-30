@@ -2,7 +2,7 @@
 
 The same code as the count (job.py) finds, photographs and asks. It is given no arm, no pump and no tally, so nothing
 here can move or count anything, and it works with the motors off. Each test is kept in data/tests/: the photo that was
-sent, the whole picture it was cut from, and the figures.
+sent, the whole picture it was cut from, the figures, and the high-resolution picture if it could not be used.
 """
 import json
 import logging
@@ -21,7 +21,7 @@ log = logging.getLogger("moneysort.trial")
 
 DARK, BRIGHT, BURNT = 45, 220, 0.25     # mean brightness of the coin (0..255), share burnt out: beyond, details are lost
 KEEP = 50                       # tests kept on disk
-NAME = re.compile(r"(\d{8}-\d{6}-\d{3})-(?:sent\.jpg|full\.jpg|data\.json)")
+NAME = re.compile(r"(\d{8}-\d{6}-\d{3})-(?:sent\.jpg|full\.jpg|rejected\.jpg|data\.json)")
 
 
 class NoArm:
@@ -52,19 +52,25 @@ class Trial(CoinJob):
             self.phase = "photo"
             shot = self._shoot(self._middle_coin())
             self.phase = "identifying"
-            who, cents, error = self._question(shot)
+            verdict, error = self._question(shot)
         finally:
             self.phase = "idle"
         light, burnt = brightness(shot.picture, shot.seen)
-        how = shot.sharp and self.cam.still_info or {}
+        how, no = self.cam.still_info or {}, shot.refused
+        who = verdict and verdict.who
         h, w = shot.picture.shape[:2]
         r = {
             "time": time.strftime("%Y-%m-%dT%H:%M:%S"), "seconds": round(time.monotonic() - t0, 1),
             "known": who is not None, "label": who and who.label, "currency": who and who.currency,
             "amount": who and format(who.amount, "f"), "country": who and who.country, "in_use": who and who.in_use,
             "confidence": who and round(who.confidence, 3), "error": error,
+            "why": verdict and verdict.why, "answers": [self._plain(a) for a in verdict.answers] if verdict else [],
+            "sharp": no is None, "not_sharp": no and no.why,
+            "rejected": no and no.picture is not None and {
+                "picture": [no.picture.shape[1], no.picture.shape[0]], "expected": self._circle(no.expected),
+                "found": self._circle(no.found)} or None,
             "mm": shot.mm and round(shot.mm, 1), "distance_mm": round(shot.coin["depth_m"] * 1000) or None,
-            "px": round(shot.seen.diameter_px), "picture": [w, h], "us_cents": cents,
+            "px": round(shot.seen.diameter_px), "picture": [w, h], "us_cents": verdict and verdict.cents,
             "brightness": round(light), "burnt": round(burnt, 2),
             "light": "dark" if light < DARK else "bright" if light > BRIGHT or burnt > BURNT else None,
             "exposure_100us": how.get("exposure"), "gain": how.get("gain"), "exposed_for_coin": how.get("on_coin", False),
@@ -76,16 +82,22 @@ class Trial(CoinJob):
         self.result = {**r, "n": self.n}
 
     def _question(self, shot):
-        """(answer, its cost, why there is none). Asked aside, so that STOP need not wait for the internet."""
-        def ask():
-            return self._ask(shot.jpeg, shot.mm), getattr(getattr(self.recogniser, "last", None), "cents", None)
-        future = self._pool.submit(ask)
+        """(verdict, why there is none). Asked aside, so that STOP need not wait for the internet."""
+        future = self._pool.submit(self._ask, shot.jpeg, shot.mm)
         while not future.done():
             self._sleep(0.05)
         try:
-            return *future.result(), None
+            return future.result(), None
         except (Offline, Refused) as e:
-            return None, None, str(e)
+            return None, str(e)
+
+    @staticmethod
+    def _plain(a):
+        return a and {"label": a.label, "country": a.country, "confidence": round(a.confidence, 3)}
+
+    @staticmethod
+    def _circle(c):
+        return c and {k: round(float(v), 1) for k, v in zip(("px", "py", "r"), c)}
 
     def _note(self, r):
         v = {"px": r["px"], "mm": r["mm"], "cents": r["us_cents"]}
@@ -95,15 +107,17 @@ class Trial(CoinJob):
             self.log_to.add("test_recognised", currency=r["currency"], value=r["amount"],
                             confidence=round(r["confidence"] * 100), **v)
         else:
-            self.log_to.add("test_unrecognised", **v)
+            self.log_to.add("test_unrecognised", why=r["why"], **v)
 
     def _keep_files(self, shot, r):
         now = time.time()
         name = time.strftime("%Y%m%d-%H%M%S", time.localtime(now)) + f"-{int(now * 1000) % 1000:03d}"
         try:
             os.makedirs(self.folder, exist_ok=True)
-            full = cv2.imencode(".jpg", shot.picture, [cv2.IMWRITE_JPEG_QUALITY, 95])[1].tobytes()
-            for end, data in (("sent.jpg", shot.jpeg), ("full.jpg", full), ("data.json", json.dumps(r, indent=2).encode())):
+            files = {"sent.jpg": shot.jpeg, "full.jpg": self._jpeg(shot.picture), "data.json": json.dumps(r, indent=2).encode()}
+            if r["rejected"]:
+                files["rejected.jpg"] = self._jpeg(shot.refused.picture)
+            for end, data in files.items():
                 with open(os.path.join(self.folder, f"{name}-{end}"), "wb") as f:
                     f.write(data)
             files = [m for m in map(NAME.fullmatch, os.listdir(self.folder)) if m]
@@ -113,3 +127,7 @@ class Trial(CoinJob):
                     os.remove(os.path.join(self.folder, m[0]))
         except OSError as e:                            # a full disk must not hide the answer
             log.warning("coin test not saved: %s", e)
+
+    @staticmethod
+    def _jpeg(picture):
+        return cv2.imencode(".jpg", picture, [cv2.IMWRITE_JPEG_QUALITY, 95])[1].tobytes()

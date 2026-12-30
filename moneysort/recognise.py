@@ -1,7 +1,7 @@
 """Ask an online vision model what a coin is.
 
-A recogniser is anything with `identify(jpeg, diameter_mm) -> CoinId | None`. None = it looked and is not
-sure. It raises Offline when trying again later may work, and Refused when a person has to act (wrong key,
+A recogniser is anything with `identify(jpeg, diameter_mm) -> CoinId | None`. None = it looked and does not
+know. Its confidence says little (wrong answers came with 0.99), so domain.coins.judge decides. It raises Offline when trying again later may work, and Refused when a person has to act (wrong key,
 no credit). Only the close-up of the coin and its diameter are sent. The key never appears in a message.
 
 API: https://api-docs.deepseek.com/guides/vision (OpenAI-style chat completions, JSON output).
@@ -39,6 +39,7 @@ old code (ITL, DEM, SUR, TRL).
 - in_use: true if this very coin is still legal tender today. false if it was withdrawn or its currency was replaced, \
 even when the currency code is still in use (an old round one pound coin). If you do not know, answer false.
 - confidence: 0 to 1, how sure you are of both currency and amount.
+The numeral or the inscription must be readable in the photo; if neither is, answer {"known": false}.
 If it is not a coin, is a token, is unreadable, or two answers are plausible, answer {"known": false}.
 Never guess: a wrong answer makes the total wrong, "known": false only leaves the coin out of it."""
 
@@ -125,4 +126,4 @@ class DeepSeek:
         self.last.cents = (used[0] * CENTS_IN + used[1] * CENTS_OUT) / 1e6 or None
         if finish == "insufficient_system_resource":
             raise Offline("recognition service busy")
-        return parse_answer(text) if finish == "stop" else None
+        return parse_answer(text, min_confidence=0) if finish == "stop" else None

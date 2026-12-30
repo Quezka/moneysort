@@ -2,9 +2,12 @@
 import json
 import os
 import tempfile
+import threading
 import time
 import unittest
 from datetime import date
+from decimal import Decimal
+from types import SimpleNamespace
 from unittest import mock
 
 try:
@@ -14,6 +17,7 @@ try:
     from moneysort import machine as mod
     from moneysort import sim, trial
     from moneysort.domain import kinematics
+    from moneysort.domain.coins import CoinId
     from moneysort.domain.kinematics import Point
     from moneysort.events import read
     from moneysort.measure import Measured, brightness
@@ -90,7 +94,7 @@ class TrialTest(Base):
                 self.make()
                 self.lower(lens)
                 r = self.do("test_coin")["test"]["result"]
-                self.assertEqual((r["mm"], r["distance_mm"], self.rec.asked), (None, None, [None]))
+                self.assertEqual((r["mm"], r["distance_mm"], self.rec.asked), (None, None, [None, None]))
                 self.assertAlmostEqual(r["px"], 25.75 * 922.5 / lens, delta=8)      # the whole coin, not its inner disc
 
     def test_no_coin_and_no_camera(self):
@@ -103,8 +107,8 @@ class TrialTest(Base):
 
     def test_no_answer_still_shows_the_photo(self):
         self.make()
-        for why, fail in (("no recognition key: save it in secrets/deepseek.key", 1), ("recognition service not reachable (URLError)", 3)):
-            self.rec.fail = [(Refused if fail == 1 else Offline)(why) for _ in range(fail)]
+        for why, fail in (("no recognition key: save it in secrets/deepseek.key", 2), ("recognition service not reachable (URLError)", 6)):
+            self.rec.fail = [(Refused if fail == 2 else Offline)(why) for _ in range(fail)]
             st = self.do("test_coin")
             r = st["test"]["result"]
             self.assertEqual((r["error"], r["known"], self.m.trial.photo[0]), (why, False, r["n"]))
@@ -170,6 +174,96 @@ class TrialTest(Base):
         img = np.full((100, 100, 3), 255, np.uint8)             # only the coin counts, not the paper round it
         cv2.circle(img, (50, 50), 20, (30, 30, 30), -1)
         self.assertEqual(brightness(img, Measured(50, 50, 40, 0, 1)), (30.0, 0.0))
+
+
+class Says:
+    """A recogniser that gives these answers, one after the other: a CoinId, None, or an error to raise."""
+
+    def __init__(self, *answers):
+        self.answers, self.last, self.lock = list(answers), threading.local(), threading.Lock()
+
+    def identify(self, jpeg, mm=None):
+        self.last.cents = 0.02
+        with self.lock:
+            a = self.answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+
+
+def says(label, confidence=0.95, in_use=True):
+    currency, amount = label.split()
+    return CoinId(currency, Decimal(amount), "", confidence, in_use)
+
+
+class TwiceTest(Base):
+    def ask(self, *answers):
+        self.make()
+        self.rec = self.m.trial.recogniser = Says(*answers)
+        return self.do("test_coin")["test"]["result"]
+
+    def test_the_rules(self):
+        for answers, why in (((says("EUR 5", 0.8),) * 2, "no coin in circulation has this value"),
+                             ((says("EUR 0.02", 0.99),) * 2, "the diameter does not fit this coin"),      # it is 25.75 mm
+                             ((says("EUR 2"), says("EUR 1")), "the two answers differ"),
+                             ((says("GBP 2"), says("GBP 2", in_use=False)), "the two answers differ"),
+                             ((says("EUR 2"), says("EUR 2", 0.5)), "the answers are not sure"),
+                             ((says("EUR 2"), None), "the answers are not sure"), ((None, None), "the answers are not sure")):
+            with self.subTest(why=why, answers=answers):
+                r = self.ask(*answers)
+                self.assertEqual((r["known"], r["label"], r["why"], r["error"]), (False, None, why, None))
+                self.assertCountEqual([a and (a["label"], a["confidence"]) for a in r["answers"]],
+                                      [a and (a.label, a.confidence) for a in answers])
+                self.assertAlmostEqual(r["us_cents"], 0.04)
+        r = self.ask(says("EUR 2", 0.95), says("EUR 2", 0.9))
+        self.assertEqual((r["label"], r["confidence"], r["why"], len(r["answers"])), ("EUR 2", 0.9, None, 2))
+        self.assertEqual(self.ask(*[says("GBP 1", in_use=False)] * 2)["label"], "GBP 1 (out of use)")
+
+    def test_one_failed_question_is_asked_again(self):
+        r = self.ask(says("EUR 2"), Offline("busy"), says("EUR 2"))
+        self.assertEqual((r["label"], self.rec.answers), ("EUR 2", []))
+        r = self.ask(says("EUR 2"), Offline("busy"), says("EUR 1"))
+        self.assertEqual((r["known"], r["why"]), (False, "the two answers differ"))
+        r = self.ask(says("EUR 2"), *[Offline("busy")] * 3)
+        self.assertEqual((r["known"], r["error"], r["answers"]), (False, "busy", []))
+        r = self.ask(says("EUR 2"), Refused("no credit"))
+        self.assertEqual((r["known"], r["error"]), (False, "no credit"))
+
+    def test_both_at_the_same_time_also_with_many_coins(self):
+        self.make()
+        together = threading.Barrier(8, timeout=5)              # broken unless 4 coins ask their 2 questions at once
+        self.m.job.recogniser = SimpleNamespace(identify=lambda *a: together.wait() and None)
+        asked = [self.m.job._pool.submit(self.m.job._ask, b"", None) for _ in range(4)]
+        self.assertEqual([f.result(10).who for f in asked], [None] * 4)
+
+    def test_the_count_uses_the_same_rules(self):
+        self.make()
+        self.m.job.recogniser = Says(says("EUR 5", 0.99), says("EUR 5", 0.99))
+        self.do("start", wait=False)
+        self.m.job.join(20)
+        self.assertEqual((self.m.state()["rows"], self.m.state()["unknown"]), ([], 1))
+
+
+class NotSharpTest(Base):
+    def test_the_refused_picture_is_kept_with_its_figures(self):
+        self.make()
+        blank = np.full((720, 1280, 3), 90, np.uint8)
+        self.rig.camera.still = lambda px, py, r, stop: (blank, 640, 360, 60)
+        with self.assertLogs("moneysort.job", "WARNING") as log:
+            r = self.do("test_coin")["test"]["result"]
+        self.assertIn("expected (640, 360) r 60, found nothing", log.output[0])
+        self.assertEqual((r["sharp"], r["not_sharp"], r["label"]), (False, "the edge is not clear", "EUR 2"))
+        folder = os.path.join(self.dir, "tests")
+        names = sorted(os.listdir(folder))
+        self.assertEqual([n[20:] for n in names], ["data.json", "full.jpg", "rejected.jpg", "sent.jpg"])
+        self.assertEqual(cv2.imread(os.path.join(folder, names[2])).shape, (720, 1280, 3))
+        with open(os.path.join(folder, names[0])) as f:
+            self.assertEqual(json.load(f)["rejected"], {"picture": [1280, 720], "expected": {"px": 640, "py": 360, "r": 60}, "found": None})
+        with mock.patch.object(trial, "KEEP", 1):               # and goes with its test
+            self.rig.camera.still = lambda *a: None
+            r = self.do("test_coin")["test"]["result"]
+        self.assertEqual((r["not_sharp"], r["rejected"]), ("no large picture", None))
+        self.assertEqual([n[20:] for n in sorted(os.listdir(folder))], ["data.json", "full.jpg", "sent.jpg"])
 
 
 class ApproachTest(Base):

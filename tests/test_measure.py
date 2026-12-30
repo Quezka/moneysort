@@ -4,7 +4,7 @@ import unittest
 try:
     import cv2
     import numpy as np
-    from moneysort.measure import CROP_PX, crop_jpeg, measure
+    from moneysort.measure import CROP_PX, crop_jpeg, locate, measure
 except ImportError:
     cv2 = None
 
@@ -50,6 +50,71 @@ class MeasureTest(unittest.TestCase):
         img = draw(140, [(70, 70, 25, (60, 200, 220))])
         out = cv2.imdecode(np.frombuffer(crop_jpeg(img, measure(img, 70, 70, 25)), np.uint8), 1)
         self.assertEqual(out.shape, (CROP_PX, CROP_PX, 3))
+
+
+GOLD, SILVER, COPPER = (60, 190, 215), (185, 190, 190), (60, 100, 185)
+
+
+@unittest.skipIf(cv2 is None, "OpenCV not installed")
+class LocateTest(unittest.TestCase):
+    """The coin of a normal picture (400 px) found again in a sharp one, twice as large."""
+    HOME = (200, 200, 50, GOLD)
+
+    def find(self, after, before=(), blur=0.0, light=1.0):
+        a = draw(400, [self.HOME, *before])
+        b = cv2.resize(draw(400, after, noise=1), None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+        if blur:
+            b = cv2.GaussianBlur(b, (0, 0), blur)
+        b = (b * light).clip(0, 255).astype(np.uint8)
+        was = measure(a, 200, 200, 50)
+        return locate(b, 400.5, 400.5, was.diameter_px, a, was)
+
+    def at(self, found, x, y, r=50):
+        self.assertIsNotNone(found.coin, found)
+        self.assertLess(math.hypot(found.coin.px - 2 * x, found.coin.py - 2 * y), 6)
+        self.assertAlmostEqual(found.coin.diameter_px / 4 / r, 1, delta=0.06)
+
+    def test_out_of_focus_and_badly_exposed(self):
+        """What the first real test ran into: measure() alone finds nothing here."""
+        for blur, light in ((0, 1), (6, 1), (6, 0.4), (6, 1.35), (4, 0.25)):
+            with self.subTest(blur=blur, light=light):
+                self.at(self.find([self.HOME], blur=blur, light=light), 200, 200)
+        b = cv2.GaussianBlur(cv2.resize(draw(400, [self.HOME], noise=1), None, fx=2, fy=2), (0, 0), 6)
+        self.assertIsNone(measure((b * 0.4).astype(np.uint8), 400.5, 400.5, 100))
+
+    def test_a_coin_that_moved_a_little(self):
+        for dx, dy in ((12, 0), (-20, 15), (0, 35)):
+            self.at(self.find([(200 + dx, 200 + dy, 50, GOLD)]), 200 + dx, 200 + dy)
+        side = (305, 200, 50, GOLD)
+        self.at(self.find([(175, 200, 50, GOLD), side], [side]), 175, 200)
+
+    def test_a_neighbour_is_not_taken_for_the_coin(self):
+        for x, col in ((302, GOLD), (302, SILVER), (260, GOLD)):       # beside it, and half under it
+            side = (x, 200, 50, col)
+            with self.subTest(x=x, col=col):
+                self.at(self.find([side, self.HOME], [side]), 200, 200)
+                self.assertIsNone(self.find([side], [side]).coin)       # the coin is gone, the neighbour is where it was
+        near = (230, 200, 50, SILVER)
+        self.assertEqual(self.find([near]).why, "another coin is there")       # another colour
+        self.assertIsNone(self.find([(230, 200, 36, GOLD)]).coin)       # another size
+        self.assertIsNone(self.find([(165, 170, 43, GOLD), (240, 235, 43, GOLD)]).coin)     # which of the two?
+
+    def test_the_whole_picture_moved(self):
+        side = (305, 200, 50, GOLD)                                     # 38 to the left: now the neighbour is 67 away
+        self.at(self.find([(162, 200, 50, GOLD), (267, 200, 50, GOLD)], [side]), 162, 200)
+
+    def test_nothing_there(self):
+        found = self.find([])
+        self.assertEqual((found.coin, found.why), (None, "the edge is not clear"))
+        a = draw(400, [self.HOME])
+        self.assertEqual(locate(a, 900, 900, 50, a, measure(a, 200, 200, 50)).why, "the coin is outside it")
+
+    def test_a_shadow_on_one_side(self):
+        img = np.full((300, 300, 3), 150, np.uint8)
+        cv2.circle(img, (143, 142), 58, (55, 55, 55), -1, cv2.LINE_AA)
+        cv2.circle(img, (150, 150), 57, (95, 100, 100), -1, cv2.LINE_AA)
+        for start in (50, 57, 64):
+            self.assertAlmostEqual(measure(cv2.GaussianBlur(img, (0, 0), 1.5), 148, 148, start).diameter_px / 114, 1, delta=0.03)
 
 
 if __name__ == "__main__":

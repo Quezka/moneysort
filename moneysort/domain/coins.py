@@ -1,12 +1,16 @@
 """What a coin is, in any currency -- pure, no I/O.
 
 The recogniser answers in JSON; `parse_answer` is the only way from that text to a CoinId, and it is
-strict: anything malformed, unknown or unsure is None (the coin counts as not recognised, never a guess).
+strict: anything malformed or unknown is None. `judge` then decides whether to believe two such answers: if not, the
+coin counts as not recognised, never a guess.
 """
 import json
 import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from typing import NamedTuple
+
+from moneysort.domain import circulation
 
 MIN_CONFIDENCE = 0.8
 MAX_AMOUNT = Decimal(100000)
@@ -29,6 +33,31 @@ class CoinId:
     @property
     def label(self):
         return label(self.key)
+
+
+class Verdict(NamedTuple):
+    who: CoinId | None           # the coin, None = not recognised
+    answers: tuple               # what the recogniser said, before any doubt; None = it does not know
+    why: str | None = None       # the rule that refused them
+    cents: float | None = None   # what the questions cost, US cents
+
+
+def judge(answers, mm=None, cents=None):
+    """Believe the answers only if all are sure and the same, and there is such a coin, of the measured diameter (mm)."""
+    answers = tuple(answers)
+    first, why = answers[0], None
+    if len({a and a.key for a in answers}) > 1 and None not in answers:
+        why = "the two answers differ"
+    elif None in answers or min(a.confidence for a in answers) < MIN_CONFIDENCE:
+        why = "the answers are not sure"
+    elif first.in_use:                          # what was withdrawn is not in the table
+        if circulation.exists(first.currency, first.amount) is False:
+            why = "no coin in circulation has this value"
+        elif mm and not circulation.fits(first.currency, first.amount, mm):
+            why = "the diameter does not fit this coin"
+    if why:
+        return Verdict(None, answers, why, cents)
+    return Verdict(min(answers, key=lambda a: a.confidence), answers, None, cents)
 
 
 def split_key(key):

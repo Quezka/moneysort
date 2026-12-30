@@ -13,7 +13,7 @@ DEFAULTS = dict(min_r=18, max_r=45, min_dist=22, param2=26, min_z=0.20, max_z=0.
                 require_depth=True, highlight=None)   # highlight=(px, py): mark the coin there
 
 
-def _find_circles(img, p):
+def find_circles(img, p):
     """Hough circles on brightness AND on colour saturation, merged.
 
     Coins differ in colour: a silver one next to gold ones has almost no brightness edge, but
@@ -54,7 +54,7 @@ def detect_coins(bgr, depth_at, deproject, *, square=True, **params):
         ox = oy = 0
         img = bgr
 
-    circles = _find_circles(img, p)
+    circles = find_circles(img, p)
 
     out = img.copy()
     coins = []

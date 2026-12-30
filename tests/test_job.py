@@ -75,7 +75,7 @@ class JobTest(unittest.TestCase):
 
     def test_offline_pauses_with_the_coin_in_hand_then_goes_on(self):
         self.make(("EUR:2",))
-        self.rec.fail = [Offline("no network")] * 3
+        self.rec.fail = [Offline("no network")] * 6       # two questions, three times
         self.job.start()
         self.until(lambda: self.job.waiting)
         self.assertEqual((self.job.message, self.rig.gripper.held.key, self.counts()), ("no network", "EUR:2", {}))
@@ -163,7 +163,7 @@ class JobTest(unittest.TestCase):
         self.assertEqual((self.job.message, self.counts()), ("done", {"EUR:2": 1, "RUB:5": 1}))
 
     def test_a_hole_under_the_coin_only_costs_a_second_try(self):
-        for height, asked in ((6.0, 2), (30.0, 1)):            # a deep one is no coin
+        for height, asked in ((6.0, 4), (30.0, 2)):            # two questions a time; a deep one is no coin
             self.make(())
             self.rig.coins.append(sim.SimCoin("EUR:2", 312, 0, sim.TABLE_Z + height))
             self.run_all()

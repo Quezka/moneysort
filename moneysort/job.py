@@ -28,9 +28,10 @@ import cv2
 import numpy as np
 
 from moneysort.domain import centering, eye, kinematics
+from moneysort.domain.coins import judge
 from moneysort.domain.kinematics import JointAngles, Point
 from moneysort.events import Silent
-from moneysort.measure import Measured, crop_jpeg, measure
+from moneysort.measure import Measured, crop_jpeg, locate, measure
 from moneysort.recognise import Offline, Refused
 
 log = logging.getLogger("moneysort.job")
@@ -43,7 +44,6 @@ GATE_PX = 45                 # a coin further than this from where it should be 
 NEAR_M = 0.2                 # vision.py takes no depth nearer than this
 MIN_R_PX = 12                # a 16 mm coin seen from the starting height is only ~14 px in radius
 NEAR_R_PX = (36, 130)        # coins nearer than the depth can measure
-STILL_TOL = 0.15             # the coin in the sharp picture may differ this much from where and how big it should be
 MIN_MM, MAX_MM = 13.0, 42.0  # sizes a coin can have
 MAX_FAILS = 3
 RETRIES = 3
@@ -70,13 +70,21 @@ class Doubt(Skip):
     """Maybe two coins came up together: they were put back."""
 
 
+class NotSharp(NamedTuple):
+    """Why the high-resolution picture was not used."""
+    why: str
+    picture: object = None       # the picture (BGR), None if there was none
+    expected: tuple | None = None        # (px, py, r) where the coin should have been in it
+    found: tuple | None = None           # the most likely thing seen in it
+
+
 class Shot(NamedTuple):
     coin: dict
     jpeg: bytes                  # the close-up for the recogniser
     mm: float | None             # diameter; None without a valid distance
     picture: object              # the whole picture the close-up was cut from (BGR)
     seen: Measured               # the coin in it
-    sharp: bool                  # a high-resolution picture, not the normal one
+    refused: NotSharp | None     # why this is not the high-resolution picture; None = it is
 
 
 class CoinJob:
@@ -99,6 +107,7 @@ class CoinJob:
         self._doubted = False                     # the last pick was put back by Doubt: accept the next one
         self._top = None                          # height of the highest coin seen last, None = not known
         self._pool = ThreadPoolExecutor(4, thread_name_prefix="ask")
+        self._twins = ThreadPoolExecutor(8, thread_name_prefix="question")     # two for each of the 4: nobody waits for a place
 
     # --- control (called from other threads) --------------------------------
     @property
@@ -480,43 +489,62 @@ class CoinJob:
         m, (img, fx) = shots[0]
         mm = statistics.median(s[0].diameter_px for s in shots) * coin["depth_m"] * 1000 / fx or None
         coin = {**coin, "px": m.px, "py": m.py, "r": m.diameter_px / 2}
-        sharp = self._sharp(coin)
-        img, m = sharp or (img, m)
-        return Shot(coin, crop_jpeg(img, m), mm, img, m, bool(sharp))
+        refused = self._sharp(coin, img, m)
+        if not isinstance(refused, NotSharp):
+            (img, m), refused = refused, None
+        return Shot(coin, crop_jpeg(img, m), mm, img, m, refused)
 
-    def _sharp(self, coin):
-        """(high-resolution picture, the coin measured in it), or None if there is none or the coin is not clear in it."""
+    def _sharp(self, coin, before, was):
+        """(high-resolution picture, the coin measured in it), or NotSharp. `was` = the coin in the normal picture `before`."""
         s = self.cam.still(coin["px"], coin["py"], coin["r"], self._stop.is_set)
         self._check()
         if s is None:
-            return None
-        img, px, py, r = s
-        m = measure(img, px, py, r)
-        if m is None or abs(m.diameter_px / 2 / r - 1) > STILL_TOL or math.hypot(m.px - px, m.py - py) > r * STILL_TOL:
-            log.warning("the sharp picture does not show the coin clearly: using the normal one")
-            return None
-        return img, m
+            return NotSharp("no large picture")
+        img, *at = s
+        found = locate(img, *at, before, was)
+        if found.coin:
+            return img, found.coin
+        near = found.nearest and (found.nearest.px, found.nearest.py, found.nearest.diameter_px / 2)
+        log.warning("sharp picture not used, %s: %dx%d, expected (%.0f, %.0f) r %.0f, found %s", found.why, img.shape[1],
+                    img.shape[0], *at, "(%.0f, %.0f) r %.0f" % near if near else "nothing")
+        return NotSharp(found.why, img, tuple(at), near)
 
     # --- asking -------------------------------------------------------------
     def _ask(self, jpeg, mm, n=0):
+        """Ask the same twice at once -> Verdict. One answer alone is never enough: a question that failed is asked again."""
+        answers, todo, cents = [None, None], [0, 1], 0
         for i in range(RETRIES):
-            t0 = time.monotonic()
-            try:
-                who = self.recogniser.identify(jpeg, mm)
-                self._answered(who, n, mm, time.monotonic() - t0)
-                return who
-            except Refused as e:
-                self.events.add("recognise_failed", coin=n, attempt=i + 1, why=str(e))
-                raise
-            except Offline as e:
-                self.events.add("recognise_failed", coin=n, attempt=i + 1, why=str(e))
-                if i + 1 == RETRIES or self._stop.wait(self.set["settle_s"] * 4 * (i + 1)):
-                    raise
+            t0, errors = time.monotonic(), []
+            for k, asked in [(k, self._twins.submit(self._question_once, jpeg, mm)) for k in todo]:
+                answers[k], cost, error = asked.result()
+                cents += cost or 0
+                if error:
+                    errors.append((k, error))
+            if not errors:
+                verdict = judge(answers, mm, cents or None)
+                self._answered(verdict, n, mm, time.monotonic() - t0)
+                return verdict
+            todo = [k for k, _ in errors]
+            error = next((e for _, e in errors if isinstance(e, Refused)), errors[0][1])
+            self.events.add("recognise_failed", coin=n, attempt=i + 1, why=str(error))
+            if isinstance(error, Refused) or i + 1 == RETRIES or self._stop.wait(self.set["settle_s"] * 4 * (i + 1)):
+                raise error
 
-    def _answered(self, who, n, mm, seconds):
-        cents = getattr(getattr(self.recogniser, "last", None), "cents", None)
-        what = {"coin": n, "seconds": round(seconds, 1), "cents": cents, "mm": mm and round(mm, 1)}
-        if who:
+    def _question_once(self, jpeg, mm):
+        """(answer, its cost, what went wrong)"""
+        who = error = None
+        try:
+            who = self.recogniser.identify(jpeg, mm)
+        except (Offline, Refused) as e:
+            error = e
+        return who, getattr(getattr(self.recogniser, "last", None), "cents", None), error      # `last` belongs to this thread
+
+    def _answered(self, verdict, n, mm, seconds):
+        who = verdict.who
+        what = {"coin": n, "seconds": round(seconds, 1), "cents": verdict.cents, "mm": mm and round(mm, 1)}
+        if not who:
+            what.update(why=verdict.why, answers=[a.label if a else "?" for a in verdict.answers])
+        else:
             what.update(currency=who.currency, value=format(who.amount, "f"), confidence=round(who.confidence * 100),
                         in_use=who.in_use)
         self.events.add("recognised" if who else "unrecognised", **what)
@@ -527,7 +555,7 @@ class CoinJob:
             try:
                 while not future.done():
                     self._sleep(0.05)
-                who = future.result()
+                who = future.result().who
                 return who, self._save(jpeg, mm, who)
             except (Offline, Refused) as e:
                 self._trouble(str(e))

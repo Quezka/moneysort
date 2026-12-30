@@ -57,6 +57,15 @@ IT = {
     "Press Test. The arm stays still.": "Premi Prova. Il braccio resta fermo.",
     "Is the coin small in the picture? Press Go closer, then Test.":
     "La moneta si vede piccola? Premi Avvicina, poi Prova.",
+    "the two answers differ": "Le due risposte sono diverse", "the answers are not sure": "Le risposte non sono sicure",
+    "no coin in circulation has this value": "Non esiste una moneta di questo valore",
+    "the diameter does not fit this coin": "Il diametro non è quello di questa moneta",
+    "Answers": "Risposte", "does not know": "non lo so", "Photo not sharp": "Foto non nitida",
+    "no large picture": "Manca la foto grande",
+    "the edge is not clear": "Il bordo non è chiaro",
+    "more than one coin there": "C'è più di una moneta",
+    "another coin is there": "C'è un'altra moneta",
+    "the coin is outside it": "La moneta è fuori",
     "Test": "Prova", "Test again": "Riprova", "Go closer": "Avvicina", "Back": "Indietro", "Test the coin": "Prova moneta",
     "Go closer moves the arm!": "Avvicina muove il braccio!",
     "To go closer, home the arm first": "Per avvicinare, prima azzera il braccio",
@@ -177,8 +186,8 @@ IT = {
     "coin test failed: {why}": "prova moneta non riuscita: {why}",
     "coin test: {currency} {value}, {confidence}% sure, {px} px[, {mm} mm][, {cents} US cents]":
     "prova moneta: {currency} {value}, sicura al {confidence}%, {px} px[, {mm} mm][, {cents} cent. USD]",
-    "coin test: not recognised, {px} px[, {mm} mm][, {cents} US cents]":
-    "prova moneta: non riconosciuta, {px} px[, {mm} mm][, {cents} cent. USD]",
+    "coin test: not recognised[, {why}], {px} px[, {mm} mm][, {cents} US cents]":
+    "prova moneta: non riconosciuta[, {why}], {px} px[, {mm} mm][, {cents} cent. USD]",
     "coin test: no answer, {px} px[, {mm} mm], {why}": "prova moneta: nessuna risposta, {px} px[, {mm} mm], {why}",
     "hand move started: {way}": "movimento a mano iniziato: {way}",
     "hand move ended after {seconds} s: {way}": "movimento a mano finito dopo {seconds} s: {way}",
@@ -201,8 +210,8 @@ IT = {
     "coin {coin}: counted[, {what}]": "moneta {coin}: contata[, {what}]",
     "coin {coin}: {currency} {value}, {confidence}% sure, {seconds} s[, {cents} US cents]":
     "moneta {coin}: {currency} {value}, sicura al {confidence}%, {seconds} s[, {cents} cent. USD]",
-    "coin {coin}: not recognised, {seconds} s[, {cents} US cents]":
-    "moneta {coin}: non riconosciuta, {seconds} s[, {cents} cent. USD]",
+    "coin {coin}: not recognised[, {why}], {seconds} s[, {cents} US cents]":
+    "moneta {coin}: non riconosciuta[, {why}], {seconds} s[, {cents} cent. USD]",
     "coin {coin}: attempt {attempt}, {why}": "moneta {coin}: tentativo {attempt}, {why}",
     "{number} exchange rates from {site}": "{number} cambi scaricati da: {site}",
     "no exchange rates from {site}": "nessun cambio da: {site}",

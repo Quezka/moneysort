@@ -262,8 +262,12 @@ class SimRecogniser:
 
     def identify(self, jpeg, diameter_mm=None):
         time.sleep(self.delay)
-        if self.fail:
-            raise self.fail.pop(0)
+        try:
+            error = self.fail.pop(0)             # two threads may ask at once
+        except IndexError:
+            pass
+        else:
+            raise error
         img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), 1)
         h = img.shape[0]
         col = np.median(img[round(h * .09):round(h * .15), h // 2 - 15:h // 2 + 15].reshape(-1, 3), axis=0)

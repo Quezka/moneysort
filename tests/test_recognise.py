@@ -83,6 +83,11 @@ class DeepSeekTest(unittest.TestCase):
         self.assertIsNone(self.ask(200, answer(good, finish="length")))
         self.assertIsNone(self.ask(200, answer(good, finish="content_filter")))
 
+    def test_an_unsure_answer_is_passed_on_to_be_judged(self):
+        c = self.ask(200, answer('{"known":true,"currency":"USD","amount":"0.25","in_use":true,"confidence":0.3}'))
+        self.assertEqual((c.key, c.confidence), ("USD:0.25", 0.3))
+        self.assertIn("must be readable", Fake.seen[1]["messages"][0]["content"])
+
     def test_errors_a_person_must_fix(self):
         for code in (400, 401, 402, 422):
             with self.assertRaises(Refused) as e:

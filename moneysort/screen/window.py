@@ -219,7 +219,7 @@ class Screen(QObject):
         ready = bool(idle and s["camera"]["ok"])
         arm = bool(s and s["homed"] and not s["estopped"])
         out = {"can": ready, "canApproach": ready and arm, "shown": r is not None, "photo": 0, "answer": "", "long": False,
-               "light": "", "rows": [],
+               "light": "", "why": "", "said": "", "blurred": "", "rows": [],
                "approachNote": tr("Go closer moves the arm!" if arm else "To go closer, home the arm first")}
         if r is None:
             return out
@@ -228,6 +228,13 @@ class Screen(QObject):
         out["light"], out["long"] = tr(LIGHT.get(r["light"], "")), bool(r["error"])
         out["answer"] = (tr(r["error"]) if r["error"] else coin_words(r["label"], self.lang) if r["known"] else
                          tr("Not recognised coin"))
+        if not r["known"] and not r["error"]:
+            said = [f"{coin(a['label'], self.lang)} ({round(a['confidence'] * 100)}%)" if a else tr("does not know")
+                    for a in r["answers"]]
+            out["why"], out["said"] = tr(r["why"] or ""), f"{tr('Answers')}: {'; '.join(said)}" if said else ""
+        if r["not_sharp"]:
+            why = tr(r["not_sharp"])
+            out["blurred"] = f"{tr('Photo not sharp')}: {why[0].lower()}{why[1:]}"
         w, h = r["picture"]
         out["rows"] = [{"name": tr(n), "value": v} for n, v in (
             ("Certainty", f"{round(r['confidence'] * 100)}%" if r["known"] else "–"),

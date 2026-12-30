@@ -70,7 +70,13 @@ def money(*coins):
 
 
 RESULT = {"n": 1, "time": "2026-12-30T14:31:07", "seconds": 13.2, "known": True, "label": "EUR 0.05", "confidence": 0.95,
-          "error": None, "mm": 21.3, "distance_mm": 252, "px": 72, "picture": [1280, 720], "light": None}
+          "error": None, "mm": 21.3, "distance_mm": 252, "px": 72, "picture": [1280, 720], "light": None, "why": None, "not_sharp": None,
+          "answers": [{"label": "EUR 0.05", "confidence": 0.95}] * 2}
+
+
+REFUSED = {"known": False, "why": "no coin in circulation has this value", "light": "dark",       # the longest of everything
+           "not_sharp": "more than one coin there",
+           "answers": [{"label": "CHF 0.20 (out of use)", "confidence": 0.95}, {"label": "RUB 0.50 (out of use)", "confidence": 0.8}]}
 
 
 def tested(**change):
@@ -794,7 +800,9 @@ class ScreenTest(unittest.TestCase):
             yield name, change, "calibrate" if name == "coin seen" else "count"
         for name, change in (("recognised", {"light": "bright"}),
                              ("longest", {"label": "CHF 0.20 (out of use)", "picture": [1920, 1080], "px": 108}),
-                             ("unknown", {"known": False, "mm": None, "distance_mm": None, "light": "dark"}),
+                             ("unknown", {"known": False, "mm": None, "distance_mm": None, "light": "dark", "why": "the answers are not sure",
+                                          "answers": [None, None]}),
+                             ("refused", REFUSED), ("not sharp", {"not_sharp": "the edge is not clear", "light": "dark"}),
                              ("no key", {"known": False, "error": "no recognition key: save it in secrets/deepseek.key",
                                          "light": "dark"}),
                              ("offline", {"known": False, "error": "recognition service not reachable (URLError)"})):
@@ -882,7 +890,7 @@ class ScreenTest(unittest.TestCase):
         self.update(test=self.real.state()["test"])
         self.assertEqual(self.shown("answer"), "2 euro")
         photo = self.find("coinPhoto")
-        self.assertEqual((photo.property("sourceSize").width(), photo.width() >= 360), (640, True))
+        self.assertEqual((photo.property("sourceSize").width(), photo.width() >= 340), (640, True))
         self.assertEqual(self.find("camera").property("source"), source)        # the camera picture is not touched
         self.assertIsNone(self.find("light"))
         rows = [i.property("text") for i in self.items() if i.objectName() == "testRow"]
@@ -899,6 +907,29 @@ class ScreenTest(unittest.TestCase):
             self.update(test=tested(**change))
             self.assertEqual((self.shown("answer"), self.shown("light")), (answer, light))
             self.assertIsNone(self.find("coinPhoto"))           # never the photo of another coin
+
+    def test_the_coin_test_says_why_not(self):
+        self.make()
+        self.ui.open("test")
+        self.update(test=tested(known=False, label=None, why="no coin in circulation has this value",
+                                not_sharp="the edge is not clear",
+                                answers=[{"label": "EUR 5", "confidence": 0.8}, {"label": "PLN 5", "confidence": 0.91}]))
+        self.assertEqual(self.shown("answer"), "Non riconosciuta")
+        self.assertEqual(self.shown("why"), "Non esiste una moneta di questo valore")
+        self.assertEqual(self.shown("said"), "Risposte: EUR 5 (80%); PLN 5 (91%)")
+        self.assertEqual(self.shown("blurred"), "Foto non nitida: il bordo non è chiaro")
+        self.update(test=tested(n=2, known=False, why="the answers are not sure", answers=[None, None]))
+        self.assertEqual(self.shown("why"), "Le risposte non sono sicure")
+        self.assertEqual(self.shown("said"), "Risposte: non lo so; non lo so")
+        self.update(test=tested(n=3))
+        self.assertEqual((self.shown("why"), self.shown("blurred")), (None, None))
+
+    def test_the_longest_refusal_stays_above_the_buttons(self):
+        for size in SIZES:
+            self.make(size)
+            self.ui.open("test")
+            self.update(test=tested(**REFUSED))
+            self.assertLessEqual(self.box(self.find("light"))[3], self.box(self.find("stop"))[1] + 1, size)
 
     def test_going_closer_says_that_the_arm_moves(self):
         self.make()
