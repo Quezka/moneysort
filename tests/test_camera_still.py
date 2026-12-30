@@ -29,6 +29,28 @@ class Profile:
     def width(self): return self.w
     def height(self): return self.h
     def as_video_stream_profile(self): return self
+    def get_intrinsics(self): return self.intrinsics
+
+
+class RoiSensor:
+    """The part of the colour sensor that says where the automatic exposure looks."""
+
+    def __init__(self, early=0, get=False, put_back=0):
+        self.early, self.get, self.put_back = early, get, put_back      # what goes wrong, how many times
+        self.sets, self.modes, self.fake = [], set(), None
+
+    def get_region_of_interest(self):
+        if self.get or self.early:
+            self.early = max(0, self.early - 1)
+            raise RuntimeError("hwmon command failed")
+        return SimpleNamespace(min_x=1, min_y=2, max_x=3, max_y=4)
+
+    def set_region_of_interest(self, a):
+        self.sets.append((a.min_x, a.min_y, a.max_x, a.max_y))
+        self.modes.add(self.fake.active.mode)
+        if len(self.sets) > 1 and self.put_back:
+            self.put_back -= 1
+            raise RuntimeError("hwmon command failed")
 
 
 class FakeRS:
@@ -37,6 +59,16 @@ class FakeRS:
     format = SimpleNamespace(bgr8="bgr8", z16="z16")
     camera_info = SimpleNamespace(usb_type_descriptor=0)
     option = SimpleNamespace(enable_auto_exposure=1, enable_auto_white_balance=2, white_balance=3)
+
+    frame_metadata_value = SimpleNamespace(actual_exposure="exposure", gain_level="gain")
+    region_of_interest = SimpleNamespace
+    roi = None                                    # a camera or library without that feature
+
+    def as_roi_sensor(self):
+        if self.roi is None:
+            raise RuntimeError("Could not downcast")
+        self.roi.fake = self
+        return self.roi
 
     def __init__(self, usb="2.1", modes=USB2_MODES):
         self.usb, self.modes = usb, modes
@@ -59,14 +91,15 @@ class FakeRS:
                     raise RuntimeError("Couldn't resolve requests")
                 fake.active = self
                 fake.started.append((self.mode, self.depth))
-                return SimpleNamespace(get_device=lambda: fake)
+                return SimpleNamespace(get_device=lambda: fake, get_stream=lambda _s: Profile(*self.mode))
 
             def wait_for_frames(self, _ms):
                 time.sleep(0.001)
                 if fake.active is not self or fake.unplugged or self.mode in fake.stall:
                     raise RuntimeError("Frame didn't arrive")
                 w, h, fps = self.mode
-                f = SimpleNamespace(get_data=lambda: np.zeros((h, w, 3), np.uint8), profile=Profile(w, h, fps))
+                f = SimpleNamespace(get_data=lambda: np.zeros((h, w, 3), np.uint8), profile=Profile(w, h, fps),
+                                    supports_frame_metadata=lambda _m: True, get_frame_metadata={"exposure": 156, "gain": 64}.get)
                 d = SimpleNamespace(get_data=lambda: np.zeros((h, w), np.uint16), profile=Profile(w, h, fps))
                 return SimpleNamespace(get_color_frame=lambda: f, get_depth_frame=lambda: d)
 
@@ -162,6 +195,39 @@ class StillTest(unittest.TestCase):
         n = len(self.rs.started)
         self.assertIsNone(cam.still(320, 240, 40))       # known by now: no more interruptions
         self.assertEqual(len(self.rs.started), n)
+
+    def test_the_exposure_follows_the_coin_and_is_put_back(self):
+        cam = self.make()
+        self.rs.roi = RoiSensor()
+        cam.still(323 + 60, 238 - 30, 40)
+        self.assertTrue(cam.wait_new(1, 5))
+        coin, after = self.rs.roi.sets
+        self.assertEqual(coin, (691, 271, 775, 355))            # inside the circle at (733, 313), radius 60
+        self.assertEqual((after, self.rs.roi.modes), ((1, 2, 3, 4), {(1280, 720, 6)}))      # never in the normal stream
+        self.assertEqual(cam.still_info, {"exposure": 156, "gain": 64, "on_coin": True})
+
+    def test_the_exposure_area_may_fail_in_any_way(self):
+        for bad in ({"early": 1}, {"early": 9}, {"get": True}, {"put_back": 1}, {"put_back": 2}):
+            with self.subTest(bad):
+                cam = self.make()
+                self.rs.roi = roi = RoiSensor(**bad)
+                self.assertEqual(cam.still(320, 240, 40)[0].shape, (720, 1280, 3))
+                self.assertTrue(cam.wait_new(1, 5))
+                self.assertEqual(cam.still_info["on_coin"], bad not in ({"early": 9}, {"get": True}))
+                if "put_back" in bad:
+                    self.assertEqual(roi.sets[-1], (0, 0, 1279, 719))       # then at least the whole picture
+                    n = len(roi.sets)
+                    self.assertIsNotNone(cam.still(320, 240, 40))
+                    self.assertEqual(len(roi.sets) > n, bad["put_back"] == 1)       # stuck: left alone from now on
+                self.shut()
+
+    def test_the_exposure_is_put_back_when_the_still_fails(self):
+        cam = self.make()
+        self.rs.roi = RoiSensor()
+        with mock.patch.object(camera, "_exposure", side_effect=RuntimeError("Frame didn't arrive")):
+            self.assertIsNone(cam.still(320, 240, 40))
+        self.assertEqual(self.rs.roi.sets[1::2], [(1, 2, 3, 4)] * 2)
+        self.assertIsNone(cam.still_info)
 
     def test_stop_ends_the_wait_and_the_stream_returns(self):
         cam = self.make()

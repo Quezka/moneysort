@@ -76,10 +76,80 @@ def rescale(px, py, r, old, new):
     return ((px - old.ppx) / old.fx * new.fx + new.ppx, (py - old.ppy) / old.fy * new.fy + new.ppy, r * new.fx / old.fx)
 
 
+class _Metering:
+    """Lets the automatic exposure look only at the coin while a still is taken, then puts its area back.
+
+    The area is kept in the camera, so it is put back while the same stream still runs. An extra: whatever fails here,
+    or is missing in an older library or camera, only means that the whole picture is metered, as always.
+    """
+    TRIES = 3                           # the camera may refuse before its first pictures
+
+    def __init__(self, px, py, r, intr):
+        self.circle, self.intr = (px, py, r), intr
+        self.on, self.stuck = False, False      # metering the coin; could not be put back
+        self._left, self._roi, self._before = self.TRIES, None, None
+
+    def begin(self, profile):
+        """Called at each of the first pictures, which are waited for anyway: this takes no extra time."""
+        if self.on or not self._left:
+            return
+        self._left -= 1
+        try:
+            v = profile.get_stream(rs.stream.color).as_video_stream_profile()
+            px, py, r = rescale(*self.circle, self.intr, v.get_intrinsics())
+            h = r * 0.7                                             # a square inside the coin: nothing of the table
+            w, t = v.width() - 1, v.height() - 1
+            box = [int(x) for x in (max(0, px - h), max(0, py - h), min(w, px + h), min(t, py + h))]
+            if box[2] - box[0] < 8 or box[3] - box[1] < 8:
+                self._left = 0
+                return
+            sensor = profile.get_device().first_color_sensor().as_roi_sensor()
+            before = sensor.get_region_of_interest()                # without it nothing could be put back
+            self._full, self._before, self._roi = self._area(0, 0, w, t), before, sensor
+            self.on = True                                          # from here on it has to be put back
+            sensor.set_region_of_interest(self._area(*box))
+        except Exception as e:
+            log.info("the exposure cannot follow the coin: %s", e)
+            self.end()
+
+    def end(self):
+        if not self._roi:
+            return
+        sensor, self._roi = self._roi, None
+        self.on = False
+        for area in (self._before, self._full):
+            try:
+                sensor.set_region_of_interest(area)
+                return
+            except Exception as e:
+                log.warning("the area of the exposure was not put back: %s", e)
+        self.stuck, self._left = True, 0
+
+    @staticmethod
+    def _area(x0, y0, x1, y1):
+        a = rs.region_of_interest()
+        a.min_x, a.min_y, a.max_x, a.max_y = x0, y0, x1, y1
+        return a
+
+
+def _exposure(frame):
+    """(exposure in tenths of a millisecond, gain) of a colour picture; None for what the driver does not report."""
+    out = []
+    for name in ("actual_exposure", "gain_level"):
+        try:
+            what = getattr(rs.frame_metadata_value, name)
+            out.append(int(frame.get_frame_metadata(what)) if frame.supports_frame_metadata(what) else None)
+        except Exception:
+            out.append(None)
+    return out
+
+
 class _Still:
     """One request for a still, passed to the background thread."""
 
-    def __init__(self):
+    def __init__(self, circle=None, intr=None):
+        self.circle, self.intr = circle, intr   # the coin in the normal picture, and that picture's intrinsics
+        self.info = None
         self.done = threading.Event()
         self.result = None              # (picture, its intrinsics)
         self.off = False                # nobody is waiting any more
@@ -87,6 +157,8 @@ class _Still:
 
 class Camera:
     _want = None                        # the _Still being waited for or taken
+    still_info = None                   # how the last still was exposed: {"exposure", "gain", "on_coin"}
+    _meter = True                       # False once the exposure area could not be put back
 
     def __init__(self):
         self.ok = False
@@ -167,7 +239,7 @@ class Camera:
                 time.sleep(0.5)
         raise RuntimeError(f"no stream config held ({last})")
 
-    def _stream(self, *streams):
+    def _stream(self, *streams, metering=None):
         """Start these streams and let the colours settle -> (pipe, profile). Raises RuntimeError, with nothing left on."""
         pipe, cfg = rs.pipeline(), rs.config()
         for s in streams:
@@ -177,8 +249,12 @@ class Camera:
             self._tune_color(profile)
             for _ in range(WARMUP_FRAMES):           # let auto-exposure + WB settle
                 pipe.wait_for_frames(2000)
+                if metering:
+                    metering.begin(profile)
             return pipe, profile
         except Exception:
+            if metering:
+                metering.end()
             self._halt(pipe)
             raise
 
@@ -200,11 +276,12 @@ class Camera:
         stream starts again by itself; until then the pictures stand still, and wait_new() waits for it.
         """
         with self._still_lock:
+            self.still_info = None
             with self._lock:
                 old = self._intr
             if not self.ok or old is None or not self._good_modes():
                 return None
-            req, end = _Still(), time.monotonic() + STILL_S
+            req, end = _Still((px, py, r), old), time.monotonic() + STILL_S
             self._want = req
             while not req.done.wait(0.02):
                 if giveup() or not self.ok or not self._run or time.monotonic() > end:
@@ -212,6 +289,7 @@ class Camera:
             req.off = True
             if req.result is None:
                 return None
+            self.still_info = req.info
             img, new = req.result
             return (img, *rescale(px, py, r, old, new))
 
@@ -227,17 +305,23 @@ class Camera:
                     break
                 w, h, fps = mode
                 pipe = None
+                metering = _Metering(*req.circle, req.intr) if self._meter else None
                 try:
-                    pipe, _ = self._stream((rs.stream.color, w, h, rs.format.bgr8, fps))
+                    pipe, _ = self._stream((rs.stream.color, w, h, rs.format.bgr8, fps), metering=metering)
                     color = pipe.wait_for_frames(2000).get_color_frame()
                     if not color:
                         raise RuntimeError("no colour picture")
+                    exposure, gain = _exposure(color)
+                    req.info = {"exposure": exposure, "gain": gain, "on_coin": bool(metering and metering.on)}
                     req.result = (np.array(color.get_data()), color.profile.as_video_stream_profile().intrinsics)
                     break
                 except RuntimeError as e:
                     log.warning("no still at %dx%d@%d: %s", w, h, fps, e)
                     self._bad.add((self._usb3, mode))
                 finally:
+                    if metering:
+                        metering.end()
+                        self._meter = not metering.stuck
                     if pipe is not None:
                         self._halt(pipe)
             req.done.set()                           # the caller need not wait for the restart

@@ -21,6 +21,7 @@ from moneysort.rates import Rates
 from moneysort.recognise import DeepSeek
 from moneysort.settings import DATA, ROOT, Settings
 from moneysort.tally import Tally
+from moneysort.trial import Trial
 from moneysort.watch import ArmLog, PiWatch, Watch
 
 log = logging.getLogger("moneysort.machine")
@@ -32,6 +33,7 @@ PRESSED = {     # commands that are a button, by the name on it; the others are 
     "enable": "Motors on", "home": "Home", "start": "Start", "pause": "Pause", "resume": "Resume",
     "go_look": "Go above the pile", "go_drop": "Go to the drop place", "save_drop": "Save this place",
     "calibrate_look": "Look at the coin", "calibrate_touch": "Save the touch", "pump": "Test the pump",
+    "test_coin": "Test the coin", "approach": "Go closer",
     "new_count": "New count", "reboot": "Restart", "poweroff": "Power off",
 }
 
@@ -57,6 +59,7 @@ class Machine:
         self._closing = threading.Event()
         self.recogniser = recogniser or DeepSeek()
         self.job = CoinJob(rig, self.set, self.tally, self.recogniser, photos, self.events)
+        self.trial = Trial(rig.camera, self.set, self.recogniser, os.path.join(folder, "tests"), self.events)
         self._system = system or (lambda what: subprocess.Popen(["sudo", "-n", "systemctl", what]))
         self._task, self._task_name = None, None
         self._seen = None                       # the coin observed in calibration step 1
@@ -94,8 +97,8 @@ class Machine:
         if self.busy:
             raise Refusal("the machine is busy: stop it first")
 
-    def _background(self, name, fn, done=None):
-        """Moves take seconds; run them aside so that STOP is always heard."""
+    def _background(self, name, fn, done=None, moves=True):
+        """Moves take seconds; run them aside so that STOP is always heard. `moves` False: works with the motors off."""
         self._free()
 
         t0 = time.monotonic()
@@ -109,7 +112,7 @@ class Machine:
             self.events.add(f"{name}_start")
             try:
                 fn()
-                if self.arm.status()["estopped"]:
+                if moves and self.arm.status()["estopped"]:
                     note("stopped")
                     return                              # a stopped move ends quietly: do not call it done
                 note("done")
@@ -128,6 +131,7 @@ class Machine:
     def _do_stop(self, **_ignored):
         self.arm.disable()                              # first, and on its own
         self.job.stop()
+        self.trial.stop()
         if self.rig.gripper:
             self.rig.gripper.release()
         self._seen = None
@@ -227,6 +231,28 @@ class Machine:
         self._seen = None
         self.tell("calibration saved")
 
+    def _can_look(self):
+        self._free()
+        if self.arm.status()["moving"]:
+            raise Refusal("the arm is moving: wait until it stands still")
+        if not self.rig.camera.ok:
+            raise Refusal(f"camera not ready: {self.rig.camera.error}")
+
+    def _do_test_coin(self):
+        """Photograph the coin under the camera and ask what it is. Moves nothing, counts nothing."""
+        self._can_look()
+        self.trial.ready()
+        self._background("testing", self.trial.run, moves=False)
+
+    def _do_approach(self):
+        """One move: above the coin nearest the middle, down to the photo distance."""
+        self._can_look()
+        if self.arm.status()["estopped"]:
+            raise Refusal("the motors are off: enable them first")
+        self._homed()
+        self.trial.ready()                              # the last answer was about another view
+        self._background("approaching", self.job.approach, "close to the coin: now press Test")
+
     def _do_pump(self, on):
         self._free()
         if self.rig.gripper is None:
@@ -285,7 +311,7 @@ class Machine:
             "camera": {"ok": self.rig.camera.ok, "error": self.rig.camera.error, "desc": self.rig.camera.desc},
             "pump": self.rig.gripper is not None,
             "calibrated": self.set["tool_offset_mm"] is not None and self.set["touch_margin_mm"] is not None,
-            "coin_seen": self._seen is not None,
+            "coin_seen": self._seen is not None, "test": self.trial.state(),
             "rows": self.tally.rows(), "unknown": self.tally.unknown, "totals": self.tally.totals(),
             "euro": self.rates.euro(*self.tally.exchangeable()), "rates_download": self.set["rates_download"],
             "drop_taught": self.set["drop_mm"] is not None,
@@ -305,6 +331,7 @@ class Machine:
     def close(self):
         self._closing.set()
         self.job.stop()
+        self.trial.stop()
         self.job.join(30)
         if self._task is not None:
             self._task.join(30)
@@ -322,11 +349,14 @@ def serve(conn, machine):
 
     def send():
         next_state = next_picture = 0.0
+        photo = None                                    # the last photo of a coin test that was sent
         while not done.wait(0.02):
             now, msg = time.monotonic(), {}
             try:
                 if now >= next_state:
                     msg["state"], next_state = machine.state(), now + STATE_S
+                    if machine.trial.photo is not photo:
+                        msg["photo"] = photo = machine.trial.photo
                 if now >= next_picture:
                     msg["picture"], next_picture = machine.rig.camera.jpeg(), now + PICTURE_S
             except Exception as e:

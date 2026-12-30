@@ -12,10 +12,10 @@ from PySide6.QtQuick import QQuickImageProvider, QQuickView
 
 from moneysort.screen.host import Host
 from moneysort.screen.journal import Journal
-from moneysort.screen.text import advice, coin, date, event, moment, number, t
+from moneysort.screen.text import advice, coin, coin_words, date, event, moment, number, t
 
 QML = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qml", "Main.qml")
-PAGES = {"count": "Counting", "move": "Move", "drop": "Drop place", "calibrate": "Calibrate", "rates": "Exchange rates",
+PAGES = {"count": "Counting", "move": "Move", "drop": "Drop place", "calibrate": "Calibrate", "test": "Test a coin", "rates": "Exchange rates",
          "system": "System", "log": "Event log"}
 ASK = {     # what is asked before: (question, what follows, the button, command, arguments)
     "new_count": ("Start a new count?", "All counts go back to zero.", "New count", "new_count", {}),
@@ -35,6 +35,9 @@ WORDS = {   # the fixed texts of the pages, by the name QML uses
     "cal3": "In Move, lower the nozzle onto the middle of the coin.", "cal4": "Come back here and press Save the touch.",
     "look": "Look at the coin", "touch": "Save the touch", "seen": "Coin seen: go to step 3",
     "calYes": "Nozzle calibrated", "calNo": "Nozzle not calibrated",
+    "test1": "Put ONE coin in the middle of the picture.", "test2": "Press Test. The arm stays still.",
+    "test3": "Is the coin small in the picture? Press Go closer, then Test.",
+    "test": "Test", "testAgain": "Test again", "approach": "Go closer", "back": "Back",
     "currency": "Currency", "inEuro": "In euro", "noForeign": "No foreign coins yet", "missing": "no rate",
     "daily": "Download every day", "yes": "On", "no": "Off", "oneEuro": "One euro is", "save": "Save",
     "home": "Home the arm", "goLook": "Go above the pile", "pumpTest": "Test the pump", "newCount": "New count",
@@ -42,6 +45,7 @@ WORDS = {   # the fixed texts of the pages, by the name QML uses
     "all": "All", "warnings": "Warnings", "alarms": "Alarms", "confirm": "Confirm alarms", "older": "Older",
     "newEvents": "New events",
 }
+LIGHT = {"dark": "Coin too dark", "bright": "Coin too bright"}
 ALARMS = 2                      # shown at the top of the log page; the others are counted
 GOOD_S, BAD_S = 5, 9            # how long a message stays
 
@@ -75,6 +79,7 @@ class Screen(QObject):
         self.host = host
         self.link, self.s, self.lang, self.page, self.menu = link, link.state, "it", "count", False
         self.pictures, self._pic_n, self._pic, self._eye = Pictures(), 0, None, False
+        self.photos, self._photo, self._read = Pictures(), None, None       # the coin test: photo, and result put away
         self._ask, self._next, self._next_at = None, None, 0.0
         self._lost, self._notice_n, self._note, self._fault, self._last_fault = 0, None, None, None, ""
         self._view = {}
@@ -128,6 +133,16 @@ class Screen(QObject):
         self.page, self.menu, self._ask = page, False, None
         self.journal.show(page == "log")
         self.refresh()
+
+    @Slot()
+    def back(self):
+        """On the page of the coin test: from the result to the instructions, from there to the main page."""
+        r = self._result()
+        if r is None:
+            self.open("count")
+        else:
+            self._read = r
+            self.refresh()
 
     @Slot()
     def toggleMenu(self):
@@ -189,6 +204,39 @@ class Screen(QObject):
         self._pic_n += 1
         self.pictured.emit()
 
+    def _result(self):
+        """The coin test to show, or None."""
+        r = self.s and self.s["test"]["result"]
+        return r if r and r != self._read else None
+
+    def _test(self, s, idle, tr):
+        """The page Test a coin."""
+        r, photo = self._result(), self.link.photo
+        if photo and photo is not self._photo:
+            image = QImage()
+            image.loadFromData(photo[1], "JPG")
+            self.photos.image, self._photo = image, photo
+        ready = bool(idle and s["camera"]["ok"])
+        arm = bool(s and s["homed"] and not s["estopped"])
+        out = {"can": ready, "canApproach": ready and arm, "shown": r is not None, "photo": 0, "answer": "", "long": False,
+               "light": "", "rows": [],
+               "approachNote": tr("Go closer moves the arm!" if arm else "To go closer, home the arm first")}
+        if r is None:
+            return out
+        if photo and photo[0] == r["n"]:
+            out["photo"] = r["n"]
+        out["light"], out["long"] = tr(LIGHT.get(r["light"], "")), bool(r["error"])
+        out["answer"] = (tr(r["error"]) if r["error"] else coin_words(r["label"], self.lang) if r["known"] else
+                         tr("Not recognised coin"))
+        w, h = r["picture"]
+        out["rows"] = [{"name": tr(n), "value": v} for n, v in (
+            ("Certainty", f"{round(r['confidence'] * 100)}%" if r["known"] else "–"),
+            ("Diameter", f"{number(r['mm'], self.lang)} mm" if r["mm"] else tr("not measured")),
+            ("Distance", f"{number(r['distance_mm'], self.lang)} mm" if r["distance_mm"] else tr("not measured")),
+            ("Coin width", f"{r['px']} px, {w}x{h}"),
+            ("Time", f"{r['time'][11:16]}, {round(r['seconds'])} s"))]
+        return out
+
     def tell(self, text, bad):
         self._note = (text, bad, time.monotonic() + (BAD_S if bad else GOOD_S))
         if bad:
@@ -208,6 +256,8 @@ class Screen(QObject):
             if s["pausing"]:
                 return "Pausing", "Finishing this coin", ("Resume", "resume", {})
             return "Working", s["phase"], ("Pause", "pause", {})
+        if s["task"] == "testing":
+            return "Working", s["test"]["phase"], None
         if s["task"]:
             return "Moving", s["task"], None
         if not s["homed"]:
@@ -284,7 +334,7 @@ class Screen(QObject):
             "hint": self._hint(s, idle, tr),
             "tip": [{"name": f"{tr('Nozzle')} {n}", "value": f"{number(v, self.lang)} mm"} for n, v in zip("XYZ", s["tip"])]
             if s else [],
-            "pi": self._pi(tr), **self._money(s, tr), **self._service(s, tr),
+            "pi": self._pi(tr), "test": self._test(s, idle, tr), **self._money(s, tr), **self._service(s, tr),
         }
         if view != self._view:
             self._view = view
@@ -312,6 +362,8 @@ class Screen(QObject):
         """Why the buttons of a service page do nothing now, or nothing."""
         if s is None:
             return ""
+        if self.page == "test" and (idle or s["task"] in ("testing", "approaching")):
+            return ""                       # that page has its own words
         if not idle:
             return tr("Locked while the machine works")
         if s["estopped"]:
@@ -394,6 +446,7 @@ class Window(QQuickView):
         self.setColor("#242424")
         self.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
         self.engine().addImageProvider("camera", self.ui.pictures)
+        self.engine().addImageProvider("coin", self.ui.photos)
         self.rootContext().setContextProperty("ui", self.ui)
         self.rootContext().setContextProperty("journal", self.ui.journal)
         self.activeChanged.connect(lambda: None if self.isActive() else self.ui.released.emit())

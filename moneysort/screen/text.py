@@ -52,6 +52,22 @@ IT = {
     "Come back here and press Save the touch.": "Torna qui e premi Salva il contatto.",
     "Look at the coin": "Guarda la moneta", "Save the touch": "Salva il contatto",
     "Nozzle calibrated": "Ugello calibrato", "Coin seen: go to step 3": "Moneta vista: vai al punto 3",
+    # test a coin
+    "Test a coin": "Prova moneta", "Put ONE coin in the middle of the picture.": "Metti UNA moneta al centro dell'immagine.",
+    "Press Test. The arm stays still.": "Premi Prova. Il braccio resta fermo.",
+    "Is the coin small in the picture? Press Go closer, then Test.":
+    "La moneta si vede piccola? Premi Avvicina, poi Prova.",
+    "Test": "Prova", "Test again": "Riprova", "Go closer": "Avvicina", "Back": "Indietro", "Test the coin": "Prova moneta",
+    "Go closer moves the arm!": "Avvicina muove il braccio!",
+    "To go closer, home the arm first": "Per avvicinare, prima azzera il braccio",
+    "Coin too dark": "Moneta troppo scura", "Coin too bright": "Moneta troppo chiara",
+    "Certainty": "Sicurezza", "Diameter": "Diametro", "Distance": "Distanza", "Coin width": "Larghezza moneta",
+    "not measured": "non misurato", "approaching": "Mi avvicino alla moneta",
+    "I see no coin: put one in the middle of the picture": "Non vedo monete: mettine una al centro dell'immagine",
+    "I cannot measure how far the coin is: raise the arm":
+    "Non riesco a misurare la distanza della moneta: alza il braccio",
+    "close to the coin: now press Test": "Sono vicina alla moneta: ora premi Prova",
+    "the arm is moving: wait until it stands still": "Il braccio si muove: aspetta che si fermi",
     # exchange rates
     "Currency": "Valuta", "Counted": "Contate", "In euro": "In euro", "no rate": "manca", "One euro is": "Un euro vale",
     "Download every day": "Scarica ogni giorno", "On": "Sì", "Off": "No", "Save": "Salva",
@@ -153,6 +169,17 @@ IT = {
     "calibration: coin seen in {seconds} s": "calibrazione: moneta vista in {seconds} s",
     "calibration interrupted after {seconds} s": "calibrazione interrotta dopo {seconds} s",
     "calibration failed: {why}": "calibrazione non riuscita: {why}",
+    "going closer to the coin": "mi avvicino alla moneta", "close to the coin after {seconds} s": "vicino alla moneta in {seconds} s",
+    "going closer interrupted after {seconds} s": "avvicinamento interrotto dopo {seconds} s",
+    "could not go closer: {why}": "avvicinamento non riuscito: {why}",
+    "coin test started": "prova moneta iniziata", "coin test finished in {seconds} s": "prova moneta finita in {seconds} s",
+    "coin test interrupted after {seconds} s": "prova moneta interrotta dopo {seconds} s",
+    "coin test failed: {why}": "prova moneta non riuscita: {why}",
+    "coin test: {currency} {value}, {confidence}% sure, {px} px[, {mm} mm][, {cents} US cents]":
+    "prova moneta: {currency} {value}, sicura al {confidence}%, {px} px[, {mm} mm][, {cents} cent. USD]",
+    "coin test: not recognised, {px} px[, {mm} mm][, {cents} US cents]":
+    "prova moneta: non riconosciuta, {px} px[, {mm} mm][, {cents} cent. USD]",
+    "coin test: no answer, {px} px[, {mm} mm], {why}": "prova moneta: nessuna risposta, {px} px[, {mm} mm], {why}",
     "hand move started: {way}": "movimento a mano iniziato: {way}",
     "hand move ended after {seconds} s: {way}": "movimento a mano finito dopo {seconds} s: {way}",
     "end of travel reached: {joint}": "fine corsa raggiunto: {joint}",
@@ -211,6 +238,17 @@ ADVICE = [      # what a person can do, for each problem that pauses the machine
     (r"coin|did not follow the arm|no room", "Move the coin, then press Resume."),
     (r"", "Check the machine, then press Resume."),
 ]
+COIN_WORDS = {  # one, more, one hundredth, more hundredths
+    "EUR": {"it": ("euro", "euro", "centesimo di euro", "centesimi di euro"), "en": ("euro", "euros", "euro cent", "euro cents")},
+    "USD": {"it": ("dollaro", "dollari", "centesimo di dollaro", "centesimi di dollaro"),
+            "en": ("US dollar", "US dollars", "US cent", "US cents")},
+    "GBP": {"it": ("sterlina", "sterline", "penny", "penny"), "en": ("pound", "pounds", "penny", "pence")},
+    "CHF": {"it": ("franco svizzero", "franchi svizzeri", "centesimo di franco", "centesimi di franco"),
+            "en": ("Swiss franc", "Swiss francs", "Swiss centime", "Swiss centimes")},
+    "RUB": {"it": ("rublo", "rubli", "copeco", "copechi"), "en": ("rouble", "roubles", "kopeck", "kopecks")},
+    "JPY": {"it": ("yen", "yen", "", ""), "en": ("yen", "yen", "", "")},
+    "CNY": {"it": ("yuan", "yuan", "", ""), "en": ("yuan", "yuan", "", "")},
+}
 MONTHS = {"it": "gen feb mar apr mag giu lug ago set ott nov dic".split(),
           "en": "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()}
 
@@ -248,6 +286,19 @@ def coin(label, lang="it"):
     currency, _, rest = label.partition(" ")
     amount, _, old = rest.partition(" ")
     return f"{currency} {number(amount, lang)}" + (", " + t("out of use", lang) if old else "") if amount else label
+
+
+def coin_words(label, lang="it"):
+    """"EUR 0.05" -> "5 centesimi di euro", "USD 2" -> "2 dollari"; a currency without words as in `coin`."""
+    currency, _, rest = label.partition(" ")
+    amount, _, old = rest.partition(" ")
+    if currency not in COIN_WORDS:
+        return coin(label, lang)
+    one, many, cent, cents = COIN_WORDS[currency][lang]
+    n = Decimal(amount)
+    if n < 1 and cent and n * 100 == int(n * 100):
+        n, one, many = n * 100, cent, cents
+    return f"{number(format(n.normalize(), 'f'), lang)} {one if n == 1 else many}" + (", " + t("out of use", lang) if old else "")
 
 
 def date(iso, lang="it"):

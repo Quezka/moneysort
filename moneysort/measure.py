@@ -78,6 +78,14 @@ def _measure(bgr, px, py, r):
     return Measured(float(cx), float(cy), 2 * cr, float(np.sqrt(np.mean(d[keep] ** 2))), float(keep.sum() / RAYS))
 
 
+def brightness(bgr, m):
+    """(mean brightness 0..255 inside the coin, share of its area that is burnt out)"""
+    mask = np.zeros(bgr.shape[:2], np.uint8)
+    cv2.circle(mask, (round(m.px), round(m.py)), max(1, round(m.diameter_px * 0.45)), 255, -1)
+    v = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)[mask > 0]
+    return (float(v.mean()), float((v >= 250).mean())) if v.size else (0.0, 0.0)
+
+
 def crop_jpeg(bgr, m, margin=1.15, quality=92):
     """Square close-up of the coin as JPEG, enlarged to CROP_PX."""
     half = m.diameter_px / 2 * margin

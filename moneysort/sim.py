@@ -268,7 +268,7 @@ class SimRecogniser:
         h = img.shape[0]
         col = np.median(img[round(h * .09):round(h * .15), h // 2 - 15:h // 2 + 15].reshape(-1, 3), axis=0)
         self.asked.append(diameter_mm)
-        key = min(COINS, key=lambda k: abs(COINS[k][0] - diameter_mm) * 40 + np.abs(np.array(COINS[k][1]) - col).sum())
+        key = min(COINS, key=lambda k: abs(COINS[k][0] - (diameter_mm or COINS[k][0])) * 40 + np.abs(np.array(COINS[k][1]) - col).sum())
         if self.only is not None and key not in self.only:
             return None
         from decimal import Decimal

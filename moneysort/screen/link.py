@@ -14,6 +14,7 @@ class Link:
         self._proc = self._conn = None
         self._retry_at = 0.0
         self.state, self.picture, self.lost = None, None, 0
+        self.photo = None               # (number of the coin test, its photo)
         self._start()
 
     def _start(self):
@@ -42,10 +43,11 @@ class Link:
                 msg = self._conn.recv()
                 self.state = msg.get("state", self.state)
                 self.picture = msg.get("picture", self.picture)
+                self.photo = msg.get("photo", self.photo)
                 new = True
         except (EOFError, OSError):
             self._conn.close()
-            self._conn, self.state, self.picture = None, None, None
+            self._conn = self.state = self.picture = self.photo = None
             self.lost += 1
             self._retry_at = time.monotonic() + RETRY_S
             return True

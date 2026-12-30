@@ -22,6 +22,7 @@ import statistics
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from typing import NamedTuple
 
 import cv2
 import numpy as np
@@ -29,7 +30,7 @@ import numpy as np
 from moneysort.domain import centering, eye, kinematics
 from moneysort.domain.kinematics import JointAngles, Point
 from moneysort.events import Silent
-from moneysort.measure import crop_jpeg, measure
+from moneysort.measure import Measured, crop_jpeg, measure
 from moneysort.recognise import Offline, Refused
 
 log = logging.getLogger("moneysort.job")
@@ -41,6 +42,7 @@ MIN_RESPONSE = 0.15          # below this the measured picture shift is not trus
 GATE_PX = 45                 # a coin further than this from where it should be is another coin
 NEAR_M = 0.2                 # vision.py takes no depth nearer than this
 MIN_R_PX = 12                # a 16 mm coin seen from the starting height is only ~14 px in radius
+NEAR_R_PX = (36, 130)        # coins nearer than the depth can measure
 STILL_TOL = 0.15             # the coin in the sharp picture may differ this much from where and how big it should be
 MIN_MM, MAX_MM = 13.0, 42.0  # sizes a coin can have
 MAX_FAILS = 3
@@ -66,6 +68,15 @@ class Skip(Exception):
 
 class Doubt(Skip):
     """Maybe two coins came up together: they were put back."""
+
+
+class Shot(NamedTuple):
+    coin: dict
+    jpeg: bytes                  # the close-up for the recogniser
+    mm: float | None             # diameter; None without a valid distance
+    picture: object              # the whole picture the close-up was cut from (BGR)
+    seen: Measured               # the coin in it
+    sharp: bool                  # a high-resolution picture, not the normal one
 
 
 class CoinJob:
@@ -164,6 +175,32 @@ class CoinJob:
         if math.hypot(off[0] - MOUNT_MM[0], off[1] - MOUNT_MM[1]) > 40 or not 0 < margin < 120:
             raise Trouble("that cannot be right: the nozzle must touch the same coin the camera saw")
         self.set["tool_offset_mm"], self.set["touch_margin_mm"] = [round(v, 2) for v in off], round(margin, 2)
+
+    # --- one look closer (the page Test a coin; the job must not be running) -
+    def approach(self):
+        """Above the coin nearest the middle and down to the photo distance, exactly as when counting, and stay there.
+        It needs no calibrated nozzle: heights come from the camera, and the nozzle ends far above the coin."""
+        self._stop.clear()
+        try:
+            coin = self._middle_coin()
+            if not coin["depth_ok"]:
+                raise Trouble("I cannot measure how far the coin is: raise the arm")
+            if self._turn is None:
+                coin = self._learn(self._make_room(coin))
+            self._descend(self._centre(coin))
+        finally:
+            self.target = None
+
+    def _make_room(self, coin):
+        """Just homed, the arm stands too high to go in or out: straight down until it can, the coin staying in view."""
+        tip = self._tip()
+        r = math.hypot(tip.x, tip.y)
+        for down in range(0, max(1, int(coin["depth_m"] * 1000 - self.set["photo_mm"])), 10):
+            z = tip.z - down
+            if all(kinematics.reachable(Point(tip.x * k, tip.y * k, z)) for k in (1, 1 + PROBE_MM / r)) or \
+                    all(kinematics.reachable(Point(tip.x * k, tip.y * k, z)) for k in (1, 1 - PROBE_MM / r)):
+                return self._go_and_find(coin, Point(tip.x, tip.y, z)) if down else coin
+        return coin                                    # _learn says that there is no room
 
     # --- run ----------------------------------------------------------------
     def _run(self):
@@ -273,6 +310,25 @@ class CoinJob:
                 self._sleep(0.3)
         return []
 
+    def _middle_coin(self):
+        """The coin nearest the middle of the view, also one too near for the depth (depth_ok False, depth_m 0)."""
+        for i in range(RETRIES):
+            self._new_picture(2)                   # the coin may have been laid there a moment ago
+            mid = self._optics()[0]
+            coin = centering.nearest(self._whole(self.cam.detect(require_depth=False, min_r=MIN_R_PX)[0]), mid)
+            if coin is None or not coin["depth_ok"]:                     # maybe near, so large: what was found can be
+                low, high = NEAR_R_PX                                    # only its inner disc or its numeral
+                near = self._whole(self.cam.detect(require_depth=False, min_r=low, max_r=high)[0])
+                big = centering.nearest([c for c in near if not c["depth_ok"]], mid)
+                if big and (coin is None or math.hypot(big["px"] - coin["px"], big["py"] - coin["py"]) < big["r"]
+                            and big["r"] > coin["r"]):
+                    coin = big
+            if coin:
+                return coin
+            if i + 1 < RETRIES:
+                self._sleep(0.3)
+        raise Trouble("I see no coin: put one in the middle of the picture")
+
     def _pose_at(self, z):
         """Straight ahead at this height, as near to the usual looking distance as the arm can be there."""
         x = self._look_pose.x
@@ -309,7 +365,7 @@ class CoinJob:
         out = []
         for c in coins:
             m = measure(f[0], c["px"], c["py"], c["r"])
-            if m is None or not MIN_MM <= m.diameter_px * c["depth_m"] * 1000 / f[1] <= MAX_MM:
+            if m is None or c["depth_ok"] and not MIN_MM <= m.diameter_px * c["depth_m"] * 1000 / f[1] <= MAX_MM:
                 continue
             c = {**c, "px": m.px, "py": m.py, "r": m.diameter_px / 2}
             twin = next((o for o in out if math.hypot(o["px"] - c["px"], o["py"] - c["py"]) < c["r"] * 0.4), None)
@@ -394,6 +450,11 @@ class CoinJob:
 
     def _photograph(self, coin):
         """Go down to the close-up distance and measure. Returns (coin, jpeg, diameter mm)."""
+        s = self._shoot(self._descend(coin))
+        return s.coin, s.jpeg, s.mm
+
+    def _descend(self, coin):
+        """Down to the close-up distance, or as near to it as the arm can. Returns the coin as seen from there."""
         tip = self._tip()
         down = coin["depth_m"] * 1000 - self.set["photo_mm"]
         if down > 5:
@@ -402,6 +463,10 @@ class CoinJob:
                 if kinematics.reachable(q):
                     coin = self._centre(self._go_and_find(coin, q))
                     break
+        return coin
+
+    def _shoot(self, coin):
+        """Measure and photograph the coin from where the camera is. Moves nothing."""
         shots = []
         for _ in range(3):
             f = self.cam.frame()
@@ -413,12 +478,14 @@ class CoinJob:
             raise Skip("no clear edge around the coin")
         shots.sort(key=lambda s: s[0].spread)
         m, (img, fx) = shots[0]
-        mm = statistics.median(s[0].diameter_px for s in shots) * coin["depth_m"] * 1000 / fx
+        mm = statistics.median(s[0].diameter_px for s in shots) * coin["depth_m"] * 1000 / fx or None
         coin = {**coin, "px": m.px, "py": m.py, "r": m.diameter_px / 2}
-        return coin, self._sharp(coin) or crop_jpeg(img, m), mm
+        sharp = self._sharp(coin)
+        img, m = sharp or (img, m)
+        return Shot(coin, crop_jpeg(img, m), mm, img, m, bool(sharp))
 
     def _sharp(self, coin):
-        """The close-up from a high-resolution picture, or None if there is none or the coin is not clear in it."""
+        """(high-resolution picture, the coin measured in it), or None if there is none or the coin is not clear in it."""
         s = self.cam.still(coin["px"], coin["py"], coin["r"], self._stop.is_set)
         self._check()
         if s is None:
@@ -428,7 +495,7 @@ class CoinJob:
         if m is None or abs(m.diameter_px / 2 / r - 1) > STILL_TOL or math.hypot(m.px - px, m.py - py) > r * STILL_TOL:
             log.warning("the sharp picture does not show the coin clearly: using the normal one")
             return None
-        return crop_jpeg(img, m)
+        return img, m
 
     # --- asking -------------------------------------------------------------
     def _ask(self, jpeg, mm, n=0):
@@ -448,7 +515,7 @@ class CoinJob:
 
     def _answered(self, who, n, mm, seconds):
         cents = getattr(getattr(self.recogniser, "last", None), "cents", None)
-        what = {"coin": n, "seconds": round(seconds, 1), "cents": cents, "mm": round(mm, 1)}
+        what = {"coin": n, "seconds": round(seconds, 1), "cents": cents, "mm": mm and round(mm, 1)}
         if who:
             what.update(currency=who.currency, value=format(who.amount, "f"), confidence=round(who.confidence * 100),
                         in_use=who.in_use)

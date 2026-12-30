@@ -77,6 +77,9 @@ For each coin the camera stops its normal picture, takes one sharp photo and sta
 
 The live picture stands still meanwhile. If the sharp photo fails, the normal picture is used.
 
+**Prova moneta** (in the Menu) photographs one coin under the camera and shows the photo and the answer; the arm stays still and nothing is counted.
+**Avvicina**, on the same page, does move the arm: down to the photo distance above the coin. The last 50 tests are in `data/tests/`.
+
 ## The event log (Registro)
 
 Menu, then **Registro**: everything that happened, newest first, with its time: buttons pressed, homing, moves, coins, camera,

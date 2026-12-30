@@ -33,14 +33,14 @@ except ImportError:
     QTest = None
 
 SIZES = ((1280, 800), (800, 480))
-PAGES = ("count", "move", "drop", "calibrate", "rates", "system", "log")
+PAGES = ("count", "move", "drop", "calibrate", "test", "rates", "system", "log")
 WORK = {"running": True, "phase": "picking", "target": (320.0, 240.0, 30.0), "current": "USD 0.25"}
 HELP = {"running": True, "waiting": True, "message": "cannot pick this coin: the coin was not picked up"}
 
 
 class FakeLink:
     def __init__(self, state=None):
-        self.state, self.picture, self.lost, self.sent = state, None, 0, []
+        self.state, self.picture, self.photo, self.lost, self.sent = state, None, None, 0, []
 
     def send(self, do, **args):
         if do != "ping":
@@ -67,6 +67,14 @@ def dies(conn, _sim):
 def money(*coins):
     """The part of the state about the coins, from (currency, amount, count)."""
     return [{"label": f"{c} {a}", "currency": c, "amount": a, "count": n} for c, a, n in coins]
+
+
+RESULT = {"n": 1, "time": "2026-12-30T14:31:07", "seconds": 13.2, "known": True, "label": "EUR 0.05", "confidence": 0.95,
+          "error": None, "mm": 21.3, "distance_mm": 252, "px": 72, "picture": [1280, 720], "light": None}
+
+
+def tested(**change):
+    return {"phase": "idle", "result": {**RESULT, **change}}
 
 
 MANY = {"rows": money(*((c, a, n) for c in ("CHF", "EUR", "GBP", "JPY", "RUB", "USD")
@@ -298,6 +306,7 @@ class ScreenTest(unittest.TestCase):
                 ("drop", "Vai al deposito", ("go_drop", {})), ("drop", "Salva posizione", ("save_drop", {})),
                 ("calibrate", "Guarda la moneta", ("calibrate_look", {})),
                 ("calibrate", "Salva il contatto", ("calibrate_touch", {})),
+                ("test", "Prova", ("test_coin", {})), ("test", "Avvicina", ("approach", {})),
                 ("system", "Azzera il braccio", ("home", {})), ("system", "Vai sopra il mucchio", ("go_look", {})),
                 ("system", "Prova la pompa", ("pump", {"on": True})), ("system", "English", ("language", {"value": "en"})),
                 ("rates", "No", ("rates_download", {"on": False})), ("rates", "Sì", ("rates_download", {"on": True}))):
@@ -326,14 +335,14 @@ class ScreenTest(unittest.TestCase):
         self.make(pump=True, coin_seen=True)
         for change in (WORK, {**WORK, "running": False, "task": "homing"}):
             self.update(**change)
-            for page in ("move", "drop", "calibrate", "system"):
+            for page in ("move", "drop", "calibrate", "test", "system"):
                 self.ui.open(page)
                 self.spin()
                 self.link.sent.clear()
                 side = [i for i in self.items(self.find("page-" + page)) if i.property("quiet") is not None]
                 self.assertGreater(len(side), 1)
                 for b in side:
-                    if b.property("text") != "English":
+                    if b.property("text") not in ("English", "Indietro"):
                         self.assertFalse(b.property("on"), b.property("text"))
                         self.tap(b)
                 self.assertEqual(self.link.sent, [], page)
@@ -529,7 +538,7 @@ class ScreenTest(unittest.TestCase):
         spot = [int(v) for v in self.middle(img).toTuple()]
         normal = self.w.grabWindow().pixelColor(*spot)
         menu = self.ui.toggleMenu
-        for step in (menu, menu, *(lambda p=p: self.ui.open(p) for p in ("move", "drop", "calibrate", "count")), menu,
+        for step in (menu, menu, *(lambda p=p: self.ui.open(p) for p in ("move", "drop", "calibrate", "test", "count")), menu,
                      lambda: self.ui.open("move"), lambda: self.ui.open("system"), lambda: self.ui.open("count"),
                      lambda: self.ui.open("rates"), menu, lambda: self.ui.open("move"), lambda: self.ui.open("log"),
                      lambda: self.ui.open("count")):
@@ -747,7 +756,7 @@ class ScreenTest(unittest.TestCase):
              "name": "reject_mm", "old": [-262.1, 262.2, 120.3], "new": [262.0, -262.0, 120.0], "joint": "shoulder", "changes": 123,
              "mode": "colour 640x480@6 (USB2)", "way": ["Out", "Left", "Down"], "what": "USD 0.25", "attempt": 3, "number": 160,
              "site": "ecb", "temp": 85, "free": 0.9, "ip": "192.168.178.123", "last": "2026-12-30T14:31:07.000+01:00", "lost": 1234,
-             "version": "ba4cda3"}
+             "version": "ba4cda3", "px": 108, "mm": 25.7}
         for size in SIZES:
             self.make(size)
             for code in events.EVENTS:
@@ -783,6 +792,16 @@ class ScreenTest(unittest.TestCase):
                              ("calibrating", {"task": "calibrating"}), ("done", {"message": "done"}),
                              ("coin seen", {"coin_seen": True}), ("starting", None)):
             yield name, change, "calibrate" if name == "coin seen" else "count"
+        for name, change in (("recognised", {"light": "bright"}),
+                             ("longest", {"label": "CHF 0.20 (out of use)", "picture": [1920, 1080], "px": 108}),
+                             ("unknown", {"known": False, "mm": None, "distance_mm": None, "light": "dark"}),
+                             ("no key", {"known": False, "error": "no recognition key: save it in secrets/deepseek.key",
+                                         "light": "dark"}),
+                             ("offline", {"known": False, "error": "recognition service not reachable (URLError)"})):
+            yield f"test {name}", {"test": tested(**change)}, "test"
+        yield "test locked", {"test": tested(), "homed": False}, "test"
+        for task in ("testing", "approaching"):
+            yield task, {"task": task, "test": {"phase": "photo", "result": None}}, "test"
         for phase in ("looking", "centring", "photo", "identifying", "dropping"):
             yield phase, {"running": True, "phase": phase}, "count"
         yield "menu", {}, "menu"
@@ -846,6 +865,50 @@ class ScreenTest(unittest.TestCase):
                 self.assertGreaterEqual(min(i.height(), i.width()), touch, i.property("text"))
                 self.assertTrue(x0 >= 0 and x1 <= w + 1, i.property("text"))
 
+    # --- test a coin ---------------------------------------------------------
+    def test_the_coin_test_shows_photo_answer_and_figures(self):
+        self.make(homed=False, estopped=True)
+        self.link.picture = self.real.rig.camera.jpeg()
+        self.ui._show_picture()
+        self.ui.open("test")
+        self.spin()
+        source = self.find("camera").property("source")
+        self.assertFalse(self.key("Avvicina").property("on"))
+        self.tap(self.key("Prova"))                             # with the motors off
+        self.assertEqual(self.link.sent, [("test_coin", {})])
+        self.real.do({"do": "test_coin"})
+        self.real._task.join(20)
+        self.link.photo = self.real.trial.photo
+        self.update(test=self.real.state()["test"])
+        self.assertEqual(self.shown("answer"), "2 euro")
+        photo = self.find("coinPhoto")
+        self.assertEqual((photo.property("sourceSize").width(), photo.width() >= 360), (640, True))
+        self.assertEqual(self.find("camera").property("source"), source)        # the camera picture is not touched
+        self.assertIsNone(self.find("light"))
+        rows = [i.property("text") for i in self.items() if i.objectName() == "testRow"]
+        self.assertEqual((rows[0], len(rows)), ("95%", 5))
+        self.assertRegex(rows[3], r"^\d+ px, 1280x720$")
+        self.tap(self.key("Indietro"))
+        self.assertIsNone(self.find("coinPhoto"))
+        self.tap(self.key("Indietro"))
+        self.assertIsNotNone(self.find("page-count"))
+        for change, answer, light in (({"n": 2, "known": False, "light": "dark"}, "Non riconosciuta", "Moneta troppo scura"),
+                                      ({"n": 3, "error": "no recognition key: save it in secrets/deepseek.key", "light": "bright"},
+                                       "Manca la chiave per il riconoscimento: salvala in secrets/deepseek.key", "Moneta troppo chiara")):
+            self.ui.open("test")
+            self.update(test=tested(**change))
+            self.assertEqual((self.shown("answer"), self.shown("light")), (answer, light))
+            self.assertIsNone(self.find("coinPhoto"))           # never the photo of another coin
+
+    def test_going_closer_says_that_the_arm_moves(self):
+        self.make()
+        self.ui.open("test")
+        self.spin()
+        self.assertEqual(self.shown("approachNote"), "Avvicina muove il braccio!")
+        self.assertTrue(self.key("Avvicina").property("on"))
+        self.update(homed=False)
+        self.assertEqual(self.shown("approachNote"), "Per avvicinare, prima azzera il braccio")
+
     def test_messages_fit(self):
         """The longest messages, on the smallest screen, in both languages."""
         self.make((800, 480))
@@ -901,7 +964,7 @@ class ScreenTest(unittest.TestCase):
         with open(window.__file__) as f:
             tree = ast.parse(f.read())
         for n in ast.walk(tree):                                # what is written directly in window.py
-            if isinstance(n, ast.FunctionDef) and n.name in ("_state", "_banner", "_hint", "_money", "_service", "_pi", "refresh", "_alarms"):
+            if isinstance(n, ast.FunctionDef) and n.name in ("_state", "_banner", "_hint", "_money", "_service", "_pi", "refresh", "_alarms", "_test"):
                 fixed += [c.value for c in ast.walk(n) if isinstance(c, ast.Constant) and isinstance(c.value, str)
                           and c.value != ast.get_docstring(n) and re.match(r"[A-Z][a-z]+( |$)", c.value)]
         self.assertGreater(len(fixed), 90)
@@ -915,7 +978,7 @@ class ScreenTest(unittest.TestCase):
         """Every sentence a person can meet, read from the source so that a new one cannot be forgotten."""
         raises = {"Skip", "Trouble", "Refusal", "Refused", "Offline", "RuntimeError", "ValueError", "tell"}
         root, missing, seen = os.path.dirname(machine.__file__), [], 0
-        for f in ("machine.py", "job.py", "rates.py", "recognise.py", "app/controller.py"):
+        for f in ("machine.py", "job.py", "trial.py", "rates.py", "recognise.py", "app/controller.py"):
             with open(os.path.join(root, f)) as fh:
                 tree = ast.parse(fh.read())
             for n in ast.walk(tree):
@@ -938,6 +1001,8 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual([texts.number(*a) for a in (("1234.5", "it", 2), ("1234.5", "en", 2), ("0.005", "it", 2), ("600",))],
                          ["1.234,50", "1,234.50", "0,005", "600"])
         self.assertEqual(texts.coin("GBP 1 (out of use)"), "GBP 1, fuori corso")
+        self.assertEqual([texts.coin_words(x) for x in ("EUR 0.05", "EUR 0.01", "EUR 2", "USD 1", "JPY 100", "SEK 5", "ITL 0.5")],
+                         ["5 centesimi di euro", "1 centesimo di euro", "2 euro", "1 dollaro", "100 yen", "SEK 5", "ITL 0,5"])
         self.assertEqual((texts.coin("USD 0.25"), texts.coin("?"), texts.date("2026-05-01"), texts.date("2026-05-01", "en")),
                          ("USD 0,25", "?", "1 mag 2026", "1 May 2026"))
 

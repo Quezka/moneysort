@@ -60,7 +60,7 @@ Rectangle {
                 }
             }
             Repeater {                          // on the other pages: where the nozzle is
-                model: root.v.page !== "count" && root.v.hint === "" ? root.v.tip.length : 0
+                model: root.v.page !== "count" && root.v.page !== "test" && root.v.hint === "" ? root.v.tip.length : 0
                 Item {
                     required property int index
                     readonly property var row: root.v.tip[index] || ({ name: "", value: "" })
@@ -68,6 +68,17 @@ Rectangle {
                     Label { anchors.verticalCenter: parent.verticalCenter; text: row.name; color: Look.quiet }
                     Label { anchors { right: parent.right; verticalCenter: parent.verticalCenter } text: row.value; font.bold: true; font.pixelSize: Look.f(30) }
                     Rectangle { visible: parent.index < 2; y: Look.p(57); width: parent.width; height: Math.max(1, Look.p(2)); color: Look.key }
+                }
+            }
+            Repeater {                          // or the figures of the coin test
+                model: root.v.page === "test" && root.v.hint === "" ? root.v.test.rows.length : 0
+                Item {
+                    required property int index
+                    readonly property var row: root.v.test.rows[index] || ({ name: "", value: "" })
+                    y: index * Look.p(41); width: below.width; height: Look.p(38)
+                    Label { anchors.verticalCenter: parent.verticalCenter; text: row.name; color: Look.quiet }
+                    Label { objectName: "testRow"; anchors { right: parent.right; verticalCenter: parent.verticalCenter } text: row.value; font.bold: true }
+                    Rectangle { visible: parent.index < 4; y: Look.p(39); width: parent.width; height: Math.max(1, Look.p(2)); color: Look.key }
                 }
             }
             Label {
@@ -87,6 +98,7 @@ Rectangle {
                 MovePanel { anchors.fill: parent; visible: root.v.page === "move"; objectName: "page-move" }
                 DropPanel { anchors.fill: parent; visible: root.v.page === "drop"; objectName: "page-drop" }
                 CalibratePanel { anchors.fill: parent; visible: root.v.page === "calibrate"; objectName: "page-calibrate" }
+                TestPanel { anchors.fill: parent; visible: root.v.page === "test"; objectName: "page-test" }
             }
             SystemPage { anchors.fill: parent; visible: root.v.page === "system"; column: root.column; objectName: "page-system" }
             RatesPage { anchors.fill: parent; visible: root.v.page === "rates"; column: root.column; objectName: "page-rates" }
