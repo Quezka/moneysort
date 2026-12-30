@@ -2,7 +2,8 @@
 
 A recogniser is anything with `identify(jpeg, diameter_mm) -> CoinId | None`. None = it looked and does not
 know. Its confidence says little (wrong answers came with 0.99), so domain.coins.judge decides. It raises Offline when trying again later may work, and Refused when a person has to act (wrong key,
-no credit). Only the close-up of the coin and its diameter are sent. The key never appears in a message.
+no credit). Only the close-up of the coin (and the same with its relief edges
+drawn in red, see edges.py) and its diameter are sent. The key never appears in a message.
 
 API: https://api-docs.deepseek.com/guides/vision (OpenAI-style chat completions, JSON output).
 """
@@ -16,6 +17,7 @@ import urllib.error
 import urllib.request
 
 from moneysort.domain.coins import parse_answer
+from moneysort.edges import edges_jpeg
 
 URL = "https://api.deepseek.com/chat/completions"
 MODEL = "deepseek-flash"
@@ -45,6 +47,9 @@ The coin must fit its metal: EUR 0.01 to 0.05 are copper, EUR 0.10 to 0.50 yello
 Set "known" to false, and leave out what follows it, if neither the numeral nor the inscription is readable, if only a digit is readable and several countries are possible, if the metal does not fit, or if it is not a coin or is a token.
 Never guess: a wrong answer makes the total wrong, "known": false only leaves the coin out of it."""
 
+# said only when the second picture goes with the request
+RED_NOTE = "The second photo is the same coin with its relief edges drawn in red; the red is not a colour of the coin."
+
 
 class Offline(Exception):
     """No answer now; the same request may work later."""
@@ -68,8 +73,10 @@ def load_key(path=KEY_FILE):
 
 
 class DeepSeek:
-    def __init__(self, key=None, model=None, timeout=30.0, thinking=False, url=None):
+    def __init__(self, key=None, model=None, timeout=30.0, thinking=False, url=None,
+                 edges=lambda: True):
         self._key = key
+        self.edges = edges                          # -> whether the red picture goes too (the setting red_edges)
         self.model, self.timeout, self.thinking, self.url = model, timeout, thinking, url
         self.tokens = {"in": 0, "out": 0}           # used since start, for a cost estimate
         self.last = threading.local()               # .cents = what the last question of this thread cost at most
@@ -80,14 +87,16 @@ class DeepSeek:
 
     def body(self, jpeg, diameter_mm, routed=False):
         size = f"Measured diameter: {diameter_mm:.1f} mm." if diameter_mm else "Diameter not measured."
+        red = edges_jpeg(jpeg) if self.edges() else None
+        pictures = [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(p).decode()}}
+                    for p in (jpeg, red) if p]
         return {
             "model": self.model or (ROUTER_MODEL if routed else MODEL),
             "messages": [
-                {"role": "system", "content": PROMPT},
+                {"role": "system", "content": PROMPT + "\n" + RED_NOTE if red else PROMPT},
                 {"role": "user", "content": [
                     {"type": "text", "text": size + " Which coin is this? Answer in json."},
-                    {"type": "image_url",
-                     "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}},
+                    *pictures,
                 ]}],
             "response_format": {"type": "json_object"},
             **({"reasoning": {"enabled": self.thinking}, "provider": {"only": ["deepseek"]}} if routed else

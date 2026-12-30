@@ -2,7 +2,7 @@
 
 The same code as the count (job.py) finds, photographs and asks. It is given no arm, no pump and no tally, so nothing
 here can move or count anything, and it works with the motors off. Each test is kept in data/tests/: the photo that was
-sent, the whole picture it was cut from, the figures, and the high-resolution picture if it could not be used.
+sent, the same with its edges in red, the whole picture it was cut from, the figures, and the high-resolution picture if it could not be used.
 """
 import json
 import logging
@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import cv2
 
+from moneysort.edges import edges_jpeg
 from moneysort.job import CoinJob
 from moneysort.measure import brightness, sharpness
 from moneysort.recognise import Offline, Refused
@@ -21,7 +22,7 @@ log = logging.getLogger("moneysort.trial")
 
 DARK, BRIGHT, BURNT = 45, 220, 0.25     # mean brightness of the coin (0..255), share burnt out: beyond, details are lost
 KEEP = 50                       # tests kept on disk
-NAME = re.compile(r"(\d{8}-\d{6}-\d{3})-(?:sent\.jpg|full\.jpg|rejected\.jpg|data\.json)")
+NAME = re.compile(r"(\d{8}-\d{6}-\d{3})-(?:sent\.jpg|edges\.jpg|full\.jpg|rejected\.jpg|data\.json)")
 
 
 class NoArm:
@@ -38,7 +39,7 @@ class Trial(CoinJob):
         self.folder, self.log_to = folder, log_to       # `events` stays silent: these are not coins of a count
         self.height = height                            # -> height of the nozzle in mm, None if not known
         self.n, self.result = 0, None
-        self.photo = None                               # (number of the test, the photo sent)
+        self.photo = None                               # (number of the test, the photo sent, the same with red edges or None)
 
     def ready(self):
         self._stop.clear()
@@ -81,10 +82,11 @@ class Trial(CoinJob):
             "light": "dark" if light < DARK else "bright" if light > BRIGHT or burnt > BURNT else None,
             "exposure_100us": how.get("exposure"), "gain": how.get("gain"), "exposed_for_coin": how.get("on_coin", False),
         }
+        red = edges_jpeg(shot.jpeg)                     # here, off the screen's process; already drawn if it was asked
         self._note(r)
-        self._keep_files(shot, r)
+        self._keep_files(shot, red, r)
         self.n += 1
-        self.photo = self.n, shot.jpeg                  # first: whoever sees the result finds its photo
+        self.photo = self.n, shot.jpeg, red               # first: whoever sees the result finds its photo
         self.result = {**r, "n": self.n}
 
     def _question(self, shot):
@@ -121,12 +123,14 @@ class Trial(CoinJob):
         else:
             self.log_to.add("test_unrecognised", why=r["why"], **v)
 
-    def _keep_files(self, shot, r):
+    def _keep_files(self, shot, red, r):
         now = time.time()
         name = time.strftime("%Y%m%d-%H%M%S", time.localtime(now)) + f"-{int(now * 1000) % 1000:03d}"
         try:
             os.makedirs(self.folder, exist_ok=True)
             files = {"sent.jpg": shot.jpeg, "full.jpg": self._jpeg(shot.picture), "data.json": json.dumps(r, indent=2).encode()}
+            if red:
+                files["edges.jpg"] = red
             if r["rejected"]:
                 files["rejected.jpg"] = self._jpeg(shot.refused.picture)
             for end, data in files.items():

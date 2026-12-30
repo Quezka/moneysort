@@ -70,7 +70,7 @@ IT = {
     "diameter not measured: raise the arm": "Diametro non misurato: alza il braccio", "Not counted": "Non contata",
     "copper": "rame", "yellow": "giallo", "silver": "argento", "bimetal": "due metalli",
     "bimetal, yellow centre": "centro giallo", "bimetal, silver centre": "centro argento",
-    "Photo only": "Solo foto", "Sharpness": "Nitidezza", "Nozzle height": "Altezza ugello", "not known": "non nota",
+    "Photo only": "Solo foto", "Tap: relief": "Tocca: rilievo", "Tap: photo": "Tocca: foto", "Sharpness": "Nitidezza", "Nozzle height": "Altezza ugello", "not known": "non nota",
     "Fine": "Fine", "Fast": "Veloce",
     "photo only: {px} px, sharpness {sharp}[, {mm} mm]": "solo foto: {px} px, nitidezza {sharp}[, {mm} mm]",
     "Test": "Prova", "Test again": "Riprova", "Go closer": "Avvicina", "Back": "Indietro", "Test the coin": "Prova moneta",

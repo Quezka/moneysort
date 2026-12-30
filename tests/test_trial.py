@@ -111,7 +111,7 @@ class TrialTest(Base):
         self.assertAlmostEqual(r["nozzle_mm"], self.rig.arm.tip().z, delta=0.1)
         self.assertGreater(r["sharpness"], 1)
         names = sorted(os.listdir(os.path.join(self.dir, "tests")))
-        self.assertEqual([n[20:] for n in names], ["data.json", "full.jpg", "sent.jpg"])
+        self.assertEqual([n[20:] for n in names], ["data.json", "edges.jpg", "full.jpg", "sent.jpg"])
         with open(os.path.join(self.dir, "tests", names[0])) as f:
             self.assertEqual({k: v for k, v in r.items() if k != "n"}, json.load(f))
         self.assertEqual([c for c in self.codes() if "test" in c or "photo" in c], ["op_photo_coin", "testing_start", "test_photo", "testing_done"])
@@ -176,11 +176,14 @@ class TrialTest(Base):
                 time.sleep(0.002)
         folder = os.path.join(self.dir, "tests")
         names = sorted(os.listdir(folder))
-        self.assertEqual([n[20:] for n in names], ["data.json", "full.jpg", "sent.jpg"] * 2)
+        self.assertEqual([n[20:] for n in names], ["data.json", "edges.jpg", "full.jpg", "sent.jpg"] * 2)
         with open(os.path.join(folder, names[-1]), "rb") as f:
             self.assertEqual(f.read(), self.m.trial.photo[1])
         self.assertEqual(cv2.imread(os.path.join(folder, names[-2])).shape, (720, 1280, 3))
-        with open(os.path.join(folder, names[-3])) as f:
+        with open(os.path.join(folder, names[-3]), "rb") as f:
+            self.assertEqual(f.read(), self.m.trial.photo[2])
+        self.assertEqual(cv2.imread(os.path.join(folder, names[-3])).shape, (640, 640, 3))
+        with open(os.path.join(folder, names[-4])) as f:
             r = json.load(f)
         self.assertEqual((r["label"], r["exposure_100us"], r["gain"], r["exposed_for_coin"]), ("EUR 2", 156, 64, True))
         self.assertTrue(100 < r["brightness"] < 220)
@@ -288,15 +291,15 @@ class NotSharpTest(Base):
         self.assertEqual((r["sharp"], r["not_sharp"], r["label"]), (False, "the edge is not clear", "EUR 2"))
         folder = os.path.join(self.dir, "tests")
         names = sorted(os.listdir(folder))
-        self.assertEqual([n[20:] for n in names], ["data.json", "full.jpg", "rejected.jpg", "sent.jpg"])
-        self.assertEqual(cv2.imread(os.path.join(folder, names[2])).shape, (720, 1280, 3))
+        self.assertEqual([n[20:] for n in names], ["data.json", "edges.jpg", "full.jpg", "rejected.jpg", "sent.jpg"])
+        self.assertEqual(cv2.imread(os.path.join(folder, names[3])).shape, (720, 1280, 3))
         with open(os.path.join(folder, names[0])) as f:
             self.assertEqual(json.load(f)["rejected"], {"picture": [1280, 720], "expected": {"px": 640, "py": 360, "r": 60}, "found": None})
         with mock.patch.object(trial, "KEEP", 1):               # and goes with its test
             self.rig.camera.still = lambda *a: None
             r = self.do("test_coin")["test"]["result"]
         self.assertEqual((r["not_sharp"], r["rejected"]), ("no large picture", None))
-        self.assertEqual([n[20:] for n in sorted(os.listdir(folder))], ["data.json", "full.jpg", "sent.jpg"])
+        self.assertEqual([n[20:] for n in sorted(os.listdir(folder))], ["data.json", "edges.jpg", "full.jpg", "sent.jpg"])
 
 
 class ApproachTest(Base):

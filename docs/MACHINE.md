@@ -78,6 +78,8 @@ For each coin the camera stops its normal picture, takes one sharp photo and sta
 The live picture stands still meanwhile. If the sharp photo fails, the normal picture is used.
 
 **Prova moneta** (in the Menu) photographs one coin under the camera and shows the photo and the answer; the arm stays still and nothing is counted.
+A touch on the coin photo switches to the same photo with the edges of its relief in red, and back. The recogniser gets
+both; `"red_edges": false` in `data/settings.json` sends the plain one only (restart after editing).
 **Avvicina**, on the same page, does move the arm: down to the photo distance above the coin. The last 50 tests are in `data/tests/`.
 
 ## The event log (Registro)

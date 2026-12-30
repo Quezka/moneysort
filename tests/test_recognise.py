@@ -1,14 +1,26 @@
 """The DeepSeek client against a local fake server: no real request, no key needed."""
+import base64
 import json
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
 
+import cv2
+import numpy as np
+
 from moneysort import recognise
+from moneysort.edges import edges_jpeg
 from moneysort.recognise import DeepSeek, Offline, Refused
+from moneysort.settings import DEFAULTS
 
 KEY = "sk-very-secret"
+
+
+def photo():
+    img = np.full((200, 200, 3), 120, np.uint8)
+    cv2.putText(img, "5", (60, 140), cv2.FONT_HERSHEY_SIMPLEX, 4, (180, 180, 180), 9)
+    return cv2.imencode(".jpg", img)[1].tobytes()
 
 
 class Fake(BaseHTTPRequestHandler):
@@ -110,6 +122,32 @@ class DeepSeekTest(unittest.TestCase):
         for junk in (b"<html>", b"[]", b'{"choices":[]}'):
             with self.assertRaises(Offline):
                 self.ask(200, junk)
+
+    def sent(self, edges=lambda: True, jpeg=None):
+        """The request body for one photo -> (system prompt, the pictures in order, decoded from base64)."""
+        self.r.edges = edges
+        Fake.status, Fake.reply = 200, answer('{"known": false}')
+        self.r.identify(jpeg or photo(), 22.3)
+        body = Fake.seen[1]
+        parts = body["messages"][1]["content"]
+        self.assertEqual(parts[0]["type"], "text")
+        return body["messages"][0]["content"], [base64.b64decode(p["image_url"]["url"].split(",", 1)[1]) for p in parts[1:]]
+
+    def test_the_plain_photo_first_then_the_red_one(self):
+        said, pictures = self.sent()
+        self.assertEqual(pictures, [photo(), edges_jpeg(photo())])
+        self.assertEqual(said, recognise.PROMPT + "\n" + recognise.RED_NOTE)
+        self.assertIn("not a colour of the coin", recognise.RED_NOTE)
+        self.assertAlmostEqual(self.r.last.cents, 0.0258)
+
+    def test_the_red_picture_can_be_turned_off(self):
+        said, pictures = self.sent(lambda: False)
+        self.assertEqual((said, pictures), (recognise.PROMPT, [photo()]))
+        self.assertIs(DEFAULTS["red_edges"], True)
+
+    def test_a_photo_that_cannot_be_drawn_on_goes_alone(self):
+        said, pictures = self.sent(jpeg=b"\xff\xd8jpeg")
+        self.assertEqual((said, pictures), (recognise.PROMPT, [b"\xff\xd8jpeg"]))
 
     def test_no_connection(self):
         with self.assertRaises(Offline):

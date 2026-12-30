@@ -38,7 +38,8 @@ WORDS = {   # the fixed texts of the pages, by the name QML uses
     "test1": "Put ONE coin in the middle of the picture.", "test2": "Press Test. The arm stays still.",
     "test3": "Is the coin small in the picture? Press Go closer, then Test.",
     "test": "Test", "testAgain": "Test again", "approach": "Go closer", "back": "Back",
-    "photoOnly": "Photo only", "fine": "Fine", "fast": "Fast",
+    "photoOnly": "Photo only", "tapRelief": "Tap: relief", "tapPhoto": "Tap: photo",
+    "fine": "Fine", "fast": "Fast",
     "currency": "Currency", "inEuro": "In euro", "noForeign": "No foreign coins yet", "missing": "no rate",
     "daily": "Download every day", "yes": "On", "no": "Off", "oneEuro": "One euro is", "save": "Save",
     "home": "Home the arm", "goLook": "Go above the pile", "pumpTest": "Test the pump", "newCount": "New count",
@@ -84,6 +85,7 @@ class Screen(QObject):
         self.link, self.s, self.lang, self.page, self.menu = link, link.state, "it", "count", False
         self.pictures, self._pic_n, self._pic, self._eye = Pictures(), 0, None, False
         self.photos, self._photo, self._read = Pictures(), None, None       # the coin test: photo, and result put away
+        self.reliefs = Pictures()                                           # and the photo with its edges in red
         self._ask, self._next, self._next_at = None, None, 0.0
         self.speed = "fine"                 # of moving by hand; chosen anew at every start
         self._lost, self._notice_n, self._note, self._fault, self._last_fault = 0, None, None, None, ""
@@ -237,18 +239,21 @@ class Screen(QObject):
         """The page Test a coin."""
         r, photo = self._result(), self.link.photo
         if photo and photo is not self._photo:
-            image = QImage()
-            image.loadFromData(photo[1], "JPG")
-            self.photos.image, self._photo = image, photo
+            for to, jpeg in ((self.photos, photo[1]), (self.reliefs, photo[2])):
+                image = QImage()
+                if jpeg:
+                    image.loadFromData(jpeg, "JPG")
+                to.image = image
+            self._photo = photo
         ready = bool(idle and s["camera"]["ok"])
         arm = bool(s and s["homed"] and not s["estopped"])
-        out = {"can": ready, "canApproach": ready and arm, "shown": r is not None, "photo": 0, "answer": "", "long": False,
+        out = {"can": ready, "canApproach": ready and arm, "shown": r is not None, "photo": 0, "relief": False, "answer": "", "long": False,
                "light": "", "why": "", "said": "", "blurred": "", "rows": [],
                "approachNote": tr("Go closer moves the arm!" if arm else "To go closer, home the arm first")}
         if r is None:
             return out
         if photo and photo[0] == r["n"]:
-            out["photo"] = r["n"]
+            out["photo"], out["relief"] = r["n"], not self.reliefs.image.isNull()
         out["light"], out["long"] = tr(LIGHT.get(r["light"], "")), bool(r["error"])
         out["answer"] = (tr("Photo only") if not r["asked"] else tr(r["error"]) if r["error"] else
                          coin_words(r["label"], self.lang) if r["known"] else
@@ -489,6 +494,7 @@ class Window(QQuickView):
         self.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
         self.engine().addImageProvider("camera", self.ui.pictures)
         self.engine().addImageProvider("coin", self.ui.photos)
+        self.engine().addImageProvider("relief", self.ui.reliefs)
         self.rootContext().setContextProperty("ui", self.ui)
         self.rootContext().setContextProperty("journal", self.ui.journal)
         self.activeChanged.connect(lambda: None if self.isActive() else self.ui.released.emit())

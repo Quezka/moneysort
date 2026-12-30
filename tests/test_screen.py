@@ -942,6 +942,39 @@ class ScreenTest(unittest.TestCase):
             self.assertEqual((self.shown("answer"), self.shown("light")), (answer, light))
             self.assertIsNone(self.find("coinPhoto"))           # never the photo of another coin
 
+    def test_a_touch_on_the_photo_switches_to_the_red_edges_and_back(self):
+        self.make()
+        self.ui.open("test")
+        self.real.do({"do": "photo_coin"})                      # Solo foto: the red picture is there too
+        self.real._task.join(20)
+        self.link.photo = self.real.trial.photo
+        self.update(test=self.real.state()["test"])
+        photo, touch = self.find("coinPhoto"), self.find("coinTouch")
+        seen = lambda: (photo.property("source").toString().split("/")[2], self.shown("tapNote"), self.ui.view["test"]["photo"])
+        self.assertEqual(seen(), ("coin", "Tocca: rilievo", 1))
+        self.check(22, 60, False)                               # the caption covers no other text
+        self.tap(touch)
+        self.check(22, 60, False)
+        self.assertEqual(seen(), ("relief", "Tocca: foto", 1))
+        red = self.ui.reliefs.image.pixelColor
+        self.assertTrue(any(red(x, y).red() > 200 and red(x, y).green() < 60 for x in range(0, 640, 4) for y in range(0, 640, 4)))
+        self.assertEqual(photo.property("sourceSize").width(), 640)
+        self.update()                                           # the screen's tick does not turn it back
+        self.assertEqual(seen()[0], "relief")
+        self.tap(touch)
+        self.assertEqual(seen(), ("coin", "Tocca: rilievo", 1))
+        self.tap(touch)
+        self.real.do({"do": "photo_coin"})
+        self.real._task.join(20)
+        self.link.photo = self.real.trial.photo
+        self.update(test=self.real.state()["test"])
+        self.assertEqual(seen(), ("coin", "Tocca: rilievo", 2))  # a new photo starts plain
+        self.assertEqual(self.link.sent, [])                    # touching the picture commands nothing
+        self.link.photo = (3, self.link.photo[1], None)         # no red picture: nothing to switch to
+        self.update(test=tested(n=3))
+        self.assertIsNone(self.find("tapNote"))
+        self.assertFalse(self.find("coinTouch").property("enabled"))
+
     def test_the_coin_test_says_why_not(self):
         self.make()
         self.ui.open("test")

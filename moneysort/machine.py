@@ -59,7 +59,7 @@ class Machine:
         self.set.changed = lambda key, old, new: self.events.add("setting", name=key, old=old, new=new)
         self.watch, self._arm_log = Watch(self.events), ArmLog(self.events)
         self._closing = threading.Event()
-        self.recogniser = recogniser or DeepSeek()
+        self.recogniser = recogniser or DeepSeek(edges=lambda: self.set["red_edges"])
         self.job = CoinJob(rig, self.set, self.tally, self.recogniser, photos, self.events)
         self.trial = Trial(rig.camera, self.set, self.recogniser, os.path.join(folder, "tests"), self.events,
                            self._nozzle_height)

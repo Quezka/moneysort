@@ -1,13 +1,15 @@
 import QtQuick
 import "."
 
-// Test a coin: the photo that was sent (before that, what to do), the answer below it, the buttons beside it.
+// Test a coin: the photo that was sent, a touch shows it with its edges in red (before that, what to do), the answer below it, the buttons beside it.
 Item {
     id: panel
     readonly property var v: ui.view
     readonly property var r: v.test
     readonly property int photo: Look.p(350)
     readonly property int keys: Look.margin + photo + Look.p(20)
+    property int redOf: 0                       // the test whose red picture was asked for: a new one starts plain
+    readonly property bool red: r.relief && redOf === r.photo
     Heading { text: v.title }
     Rectangle {
         x: Look.margin; y: Look.p(80); width: panel.photo; height: width
@@ -17,9 +19,22 @@ Item {
             objectName: "coinPhoto"
             anchors.fill: parent
             visible: r.photo > 0
-            source: r.photo > 0 ? "image://coin/" + r.photo : ""
+            source: r.photo > 0 ? (panel.red ? "image://relief/" : "image://coin/") + r.photo : ""
             cache: false
             smooth: true
+        }
+        Rectangle {
+            visible: r.relief
+            anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+            height: tapNote.implicitHeight             // thin: the coin reaches nearly to the edge
+            color: "#c0000000"
+            Label { id: tapNote; objectName: "tapNote"; anchors.centerIn: parent; text: panel.red ? v.words.tapPhoto : v.words.tapRelief; font.pixelSize: Look.small; font.bold: true }
+        }
+        Touch {
+            objectName: "coinTouch"
+            anchors.fill: parent
+            enabled: r.relief
+            onClicked: panel.redOf = panel.red ? 0 : r.photo
         }
     }
     Steps {
