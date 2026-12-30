@@ -50,6 +50,7 @@ JOINTS = {
           "steps_per_rev": 132000, "home_pin": 25, "home_dir": 1},             # elbow: 0..-33000 steps = 0..-90 deg, home (0) toward +steps
     "y": {"step": 17, "dir": 27, "invert": False, "travel": round(SHOULDER_MAX_DEG / 360 * 132000),
           "steps_per_rev": 132000, "home_pin": 8, "home_dir": -1},            # shoulder: 0..33000 steps = 0..90 deg, home (0) toward -steps
-    "z": {"step": 23, "dir": 24, "invert": False, "steps_per_rev": 157005,
+    "z": {"step": 23, "dir": 24, "invert": True, "steps_per_rev": 157005,
           "limit_deg": 180},                                                  # base: 360 deg = 157005 steps (90 deg = 39251); no switch -> hard-limited to +/-180 deg from zero
+                                                                      # + must turn it to its left (seen from above: counterclockwise), as kinematics and eye.py count: checked with the camera
 }

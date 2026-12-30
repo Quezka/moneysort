@@ -128,11 +128,18 @@ class ControlsTest(unittest.TestCase):
         self.go()
         self.pictures(70)
         self.assertEqual((c.idle(), c.manual_exposure, c.manual_white_balance), (True, True, False))
-        own = dict(c.manual)
-        for auto in (True, False):                              # back again: the operator's values, no new search
-            c.set("auto_exposure", auto)
-            self.go()
-        self.assertEqual((c.manual, c.idle()), (own, True))
+        dark = c.manual["exposure"]
+        c.set("auto_exposure", True)
+        self.go()
+        self.auto = (40, 5600)                                  # a lamp was switched on: the old values are of no use
+        self.pictures(3)
+        before = self.picture().mean()
+        c.set("auto_exposure", False)
+        self.go()
+        self.pictures(130)
+        self.assertEqual((c.idle(), c.guessed), (True, False))
+        self.assertLess(c.manual["exposure"], dark / 2)
+        self.assertLess(abs(np.log(self.picture().mean() / before)), 0.06)
 
     def test_a_search_ends_when_the_picture_does_not_follow_or_the_operator_chooses(self):
         self.auto, self.warm = (600, 5600), 1

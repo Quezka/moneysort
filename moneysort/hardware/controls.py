@@ -341,10 +341,11 @@ class Controls:
         if auto:
             return
         names = [n for n in FLAGS[flag][1] if n in self.ranges]
+        chosen = any(n in self._doing for n in names)
         start = {n: self._doing.pop(n, self.manual.get(n)) for n in names}
-        if was and all(v is None for v in start.values()):
+        if was and not chosen:                      # what was chosen earlier belongs to another light
             self.guessed = False
-            self._search(sensor, flag)              # nothing chosen before: begin with the picture as it is
+            self._search(sensor, flag)              # begin with the picture as it is
             return
         for n, v in start.items():                  # manual from the first picture on: all values are ours
             v = self._snap(n, self.ranges[n][3] if v is None else v)
