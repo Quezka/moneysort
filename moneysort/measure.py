@@ -225,6 +225,8 @@ def _measure(bgr, px, py, r, band=(0.72, 1.3)):
     mx, my = px + rad * np.cos(ang), py + rad * np.sin(ang)
     prof = cv2.remap(img, mx - x0, my - y0, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
     step = 2                                                     # compare samples half a px either side
+    if rad.size < 2 * step + 3:                                  # so small a thing has no room for an edge in this band
+        return None
     grad = np.abs(prof[:, 2 * step:] - prof[:, :-2 * step]).max(axis=2)
     # The outermost clear edge, not the strongest: the raised rim makes a stronger one just inside.
     need = np.maximum(9, 0.3 * grad.max(axis=1, keepdims=True))

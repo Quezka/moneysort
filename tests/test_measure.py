@@ -151,6 +151,15 @@ class LocateTest(unittest.TestCase):
         for start in (50, 57, 64):
             self.assertAlmostEqual(measure(cv2.GaussianBlur(img, (0, 0), 1.5), 148, 148, start).diameter_px / 114, 1, delta=0.03)
 
+    def test_a_tiny_round_thing_is_measured_or_refused_but_never_an_error(self):
+        for r in range(1, 14):
+            img = np.full((120, 120, 3), 150, np.uint8)
+            cv2.circle(img, (62, 62), r, (55, 55, 55), -1, cv2.LINE_AA)            # its shadow
+            cv2.circle(img, (60, 60), r, (60, 90, 110), -1, cv2.LINE_AA)
+            for start in (r * 0.7, r, r * 1.3):
+                m = measure(img, 60, 60, start)
+                self.assertTrue(m is None or m.diameter_px > 0)
+
 
 if __name__ == "__main__":
     unittest.main()
