@@ -16,7 +16,7 @@ python3 -m moneysort --sim      # pretend arm, camera and coins (needs PySide6 w
 On the Pi, in a terminal:
 
 1. Get the latest code: `bash ~/projects/moneysort/deploy/deploy.sh`
-2. Put the DeepSeek key in `~/projects/moneysort/secrets/deepseek.key`, then
+2. Put the OpenRouter key (`sk-or-...`) or the DeepSeek key in `~/projects/moneysort/secrets/deepseek.key`, then
    `chmod 600 ~/projects/moneysort/secrets/deepseek.key`. The key is not in the repo.
 3. Switch the motor power off, or support the arm.
 4. Run `bash ~/projects/moneysort/deploy/switch_to_new.sh` and type `yes`.

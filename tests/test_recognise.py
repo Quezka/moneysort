@@ -3,7 +3,9 @@ import json
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from unittest import mock
 
+from moneysort import recognise
 from moneysort.recognise import DeepSeek, Offline, Refused
 
 KEY = "sk-very-secret"
@@ -56,6 +58,23 @@ class DeepSeekTest(unittest.TestCase):
         self.assertTrue(body["messages"][1]["content"][1]["image_url"]["url"].startswith("data:image/jpeg;base64,"))
         self.assertEqual(self.r.tokens, {"in": 700, "out": 40})
         self.assertAlmostEqual(self.r.last.cents, 0.0258)       # US cents, at the dear hours
+
+    def test_an_openrouter_key_uses_openrouter(self):
+        self.r = DeepSeek("sk-or-v1-secret", url=self.r.url, timeout=2)
+        c = self.ask(200, answer('{"known":true,"currency":"EUR","amount":"2","in_use":true,"confidence":0.9}'))
+        self.assertEqual(c.key, "EUR:2")
+        body = Fake.seen[1]
+        self.assertEqual((body["model"], body["reasoning"]), (recognise.ROUTER_MODEL, {"enabled": False}))
+        self.assertEqual(body["provider"], {"only": ["deepseek"]})     # so the owner's DeepSeek account pays
+        self.assertNotIn("thinking", body)
+        self.assertAlmostEqual(self.r.last.cents, 0.0258)
+
+    def test_the_key_decides_where_the_photo_goes(self):
+        for key, url in (("sk-abc", recognise.URL), ("sk-or-v1-abc", recognise.ROUTER_URL)):
+            with mock.patch("urllib.request.urlopen", side_effect=OSError) as send:
+                with self.assertRaises(Offline):
+                    DeepSeek(key).identify(b"x")
+            self.assertEqual(send.call_args[0][0].full_url, url)
 
     def test_unsure_blank_or_cut_off_is_none(self):
         good = '{"known":true,"currency":"USD","amount":"0.25","in_use":true,"confidence":0.9}'

@@ -19,6 +19,11 @@ from moneysort.domain.coins import parse_answer
 
 URL = "https://api.deepseek.com/chat/completions"
 MODEL = "deepseek-flash"
+# The same model through OpenRouter, for a network where DeepSeek's own address is blocked. The key decides: an
+# OpenRouter key starts with "sk-or-". Only DeepSeek itself may answer there: the owner's own DeepSeek key is stored
+# in OpenRouter ("bring your own key"), so the DeepSeek account pays. https://openrouter.ai/docs
+ROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+ROUTER_MODEL = "deepseek/deepseek-v4.1-flash-1214"
 CENTS_IN, CENTS_OUT = 30, 120   # US cents per million tokens at the dear hours (pricing page of the API, 2026-12): a ceiling
 KEY_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "secrets", "deepseek.key")
 
@@ -60,16 +65,20 @@ def load_key(path=KEY_FILE):
 
 
 class DeepSeek:
-    def __init__(self, key=None, model=MODEL, timeout=30.0, thinking=False, url=URL):
+    def __init__(self, key=None, model=None, timeout=30.0, thinking=False, url=None):
         self._key = key
         self.model, self.timeout, self.thinking, self.url = model, timeout, thinking, url
         self.tokens = {"in": 0, "out": 0}           # used since start, for a cost estimate
         self.last = threading.local()               # .cents = what the last question of this thread cost at most
 
-    def body(self, jpeg, diameter_mm):
+    @staticmethod
+    def _routed(key):
+        return key.startswith("sk-or-")
+
+    def body(self, jpeg, diameter_mm, routed=False):
         size = f"Measured diameter: {diameter_mm:.1f} mm." if diameter_mm else "Diameter not measured."
         return {
-            "model": self.model,
+            "model": self.model or (ROUTER_MODEL if routed else MODEL),
             "messages": [
                 {"role": "system", "content": PROMPT},
                 {"role": "user", "content": [
@@ -78,14 +87,17 @@ class DeepSeek:
                      "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}},
                 ]}],
             "response_format": {"type": "json_object"},
-            "thinking": {"type": "enabled" if self.thinking else "disabled"},
+            **({"reasoning": {"enabled": self.thinking}, "provider": {"only": ["deepseek"]}} if routed else
+               {"thinking": {"type": "enabled" if self.thinking else "disabled"}}),
             "max_tokens": 4000 if self.thinking else 300,
         }
 
     def identify(self, jpeg, diameter_mm=None):
         self.last.cents = None
         key = self._key or load_key()
-        req = urllib.request.Request(self.url, data=json.dumps(self.body(jpeg, diameter_mm)).encode(), headers={
+        routed = self._routed(key)
+        url = self.url or (ROUTER_URL if routed else URL)
+        req = urllib.request.Request(url, data=json.dumps(self.body(jpeg, diameter_mm, routed)).encode(), headers={
             "Content-Type": "application/json", "Authorization": f"Bearer {key}"})
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
