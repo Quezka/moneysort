@@ -98,6 +98,8 @@ Photos from earlier coin tests can be taken over (with a `labels.json`, see the 
 
 ## The event log (Registro)
 
+**Spegni** (in the Menu, bottom right) switches the machine off after asking. Wait about 15 seconds, then cut the power.
+
 Menu, then **Registro**: everything that happened, newest first, with its time: buttons pressed, homing, moves, coins, camera,
 home switches, pump, exchange rates, faults. It stays after a restart.
 

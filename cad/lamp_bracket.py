@@ -3,13 +3,14 @@
 
     python cad/lamp_bracket.py [--out DIR] [--no-render]   # STL files (+ PNG previews) into DIR (default: cad/)
 
-Needs: pip install trimesh manifold3d numpy matplotlib shapely mapbox_earcut
+Needs: pip install trimesh manifold3d numpy scipy matplotlib shapely mapbox_earcut
 
 Printed parts:
   lamp_arm     screwed to the outside of the vertical side plate, reaches forward and sideways      (fixed side)
   lamp_swivel  turns on the end of the arm (yaw); its fork is the socket of the STANDARD JOINT      (fixed side)
   lamp_holder  channel for the torch with the joint's tongue: slides the torch in from the rear     (replaceable)
   lamp_blank   the same tongue under a flat plate with M3 holes and slots, for another light        (replaceable)
+  lamp_fixed   arm and torch channel in ONE piece at the nominal angles: instead of the first three
   lamp_test    2 mm plate: check the two hole positions and find the screw size. PRINT THIS FIRST.
 
 THE STANDARD JOINT (for any future holder: use joint_tongue() and keep these numbers)
@@ -32,10 +33,12 @@ from shapely.geometry import Polygon
 from trimesh.boolean import difference, intersection, union
 
 # ------------------------------------------------------------ the arm: check these before printing ----
+SIDE = "right"           # side of the arm that carries the bracket, seen from behind it. Everything is modelled for the
+                         # left side; for the right one the printed lamp_arm is mirrored (the other parts fit both)
 SCREW_SPACING = 40.0     # MEASURED (roughly, by the user): between the two screw centres, horizontal
 SLOT_RANGE = (37.0, 43.0)  # chosen: centre distances the slot accepts
-SCREW_D = 5.5            # ESTIMATE: clearance hole, M5 (the screw size is unknown: use the test plate)
-HEAD_D, HEAD_DEPTH = 10.0, 5.0   # ESTIMATE: recess for an M5 socket head (8.5 x 5)
+SCREW_D = 4.5            # MEASURED with the test plate: M4 self-tapping (passes the 4.3 hole, cuts into the 3.2)
+HEAD_D, HEAD_DEPTH = 10.0, 5.0   # washer 8 mm MEASURED; 10 leaves room for the tool. 4 mm of plastic under it, screws 20 mm long
 PLATE_Y = 35.0           # ESTIMATE: side plate's outer face to the arm's middle plane
 BELOW_SCREWS = 7.0       # ESTIMATE: free height under the screw line (the turning base is down there)
 # ------------------------------------------------------------------------------ where the light goes ----
@@ -200,8 +203,9 @@ def joint_tongue():
     return sub(body, cyl("y", (0, 0, 0), JOINT_HOLE / 2, 40))
 
 
-def channel(detent=True):
-    """The torch channel without the tongue. Torch centre at x = 0, front toward +X, buttons up."""
+def channel(detent=True, flat=False):
+    """The torch channel without the tongue. Torch centre at x = 0, front toward +X, buttons up.
+    flat = printed lying on its floor: no sprung finger (it would hang in the air) but two ribs per wall."""
     hl, inner = LAMP_L / 2, LAMP_W / 2 + LAMP_PLAY
     outer = inner + WALL_T
     z0, zf = PIVOT_UNDER, PIVOT_UNDER + FLOOR_T            # floor underside, torch seat
@@ -218,6 +222,10 @@ def channel(detent=True):
         ya, yb = sorted((s * (LAMP_W / 2 - STOP), s * (inner + 0.1)))
         parts.append(box(stop0, front, ya, yb, zf - 0.1, zl + LIP_T))   # corner stop in front of the end face
     body = add(*parts)
+    if flat:
+        ribs = [box(x - 1, x + 1, *sorted((s * (inner - LAMP_PLAY + 0.1), s * (inner + 0.1))), zf - 0.1, zl)
+                for x in (-22, 22) for s in (-1, 1)]
+        return sub(add(body, *ribs), box(-13, 13, -outer - 1, -inner + 0.01, zf + 3, zl + 9))
     # window in the -Y wall (side switch / port, if the torch has one there)
     zm = zf + LAMP_PLAY + LAMP_H / 2
     cuts = [box(-13, 13, -outer - 1, -inner + 0.01, zm - 4.5, zm + 4.5)]
@@ -237,6 +245,20 @@ def channel(detent=True):
 
 def build_holder(detent=True):
     return sub(add(channel(detent), joint_tongue()), cyl("y", (0, 0, 0), JOINT_HOLE / 2, 40))
+
+
+def build_fixed():
+    """Everything in ONE piece at the nominal angles: no joint, no extra screws. Prints as it stands, no supports."""
+    z0, px, py = -BELOW_SCREWS, PIVOT[0], PIVOT[1]
+    flange = box(*FLANGE_X, 0, FLANGE_T, z0, FLANGE_TOP)
+    beam = prism([(0, 0), (50, 0), (px + 8, py - 11), (px - 9, py + 10), (28, FLANGE_T), (0, FLANGE_T)], z0, PAD_TOP)
+    pad = cyl("z", (px, py, (z0 + PAD_TOP) / 2), PAD_R, PAD_TOP - z0)
+    outer = LAMP_W / 2 + LAMP_PLAY + WALL_T
+    floor = box(-LAMP_L / 2, LAMP_L / 2 + LAMP_PLAY + STOP_T, -outer, outer, PIVOT_UNDER, PIVOT_UNDER + 1.0)
+    foot = trimesh.util.concatenate([pad, place(floor, YAW_NOM, TILT_NOM)]).convex_hull    # widens upward
+    cuts = screw_cuts(y_seat=FLANGE_T - HEAD_DEPTH)
+    body = sub(add(flange, beam, foot), *cuts)
+    return add(body, place(channel(flat=True), YAW_NOM, TILT_NOM))
 
 
 def build_blank():
@@ -506,15 +528,23 @@ def render(parts, print_parts):
     plt.close(fig)
 
 
+def for_side(arm):
+    arm = arm.copy()
+    if SIDE == "right":
+        arm.apply_transform(np.diag([1.0, -1.0, 1.0, 1.0]))
+    return arm
+
+
 def main():
     global OUT
     if "--out" in sys.argv:
         OUT = os.path.abspath(sys.argv[sys.argv.index("--out") + 1])
     os.makedirs(OUT, exist_ok=True)
-    parts = {"arm": build_arm(), "swivel": build_swivel(), "holder": build_holder(), "blank": build_blank()}
-    print_parts = {"arm": on_bed(parts["arm"]), "swivel": on_bed(parts["swivel"]),
+    parts = {"arm": build_arm(), "swivel": build_swivel(), "holder": build_holder(), "blank": build_blank(), "fixed": build_fixed()}
+    print_parts = {"arm": on_bed(for_side(parts["arm"])), "swivel": on_bed(parts["swivel"]),
                    "holder": turned(parts["holder"], np.pi / 2, (0, 1, 0)),     # front end on the bed
-                   "blank": turned(parts["blank"], np.pi, (1, 0, 0)), "test": on_bed(build_test())}
+                   "blank": turned(parts["blank"], np.pi, (1, 0, 0)), "test": on_bed(build_test()),
+                   "fixed": on_bed(for_side(parts["fixed"]))}
     for name, m in print_parts.items():
         m.export(os.path.join(OUT, f"lamp_{name}.stl"))
     checks(parts, print_parts)

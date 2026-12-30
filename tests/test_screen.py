@@ -400,6 +400,22 @@ class ScreenTest(unittest.TestCase):
                 self.assertEqual(self.link.sent, [sent] if answer == "yes" else [])
                 self.assertIsNone(self.find("ask"))
 
+    def test_switch_off_from_the_menu(self):
+        self.make()
+        self.tap(self.find("menuKey"))
+        off = self.find("menu-poweroff")
+        self.assertEqual(off.property("text"), "Spegni")
+        x, y, x2, y2 = self.box(off)
+        for page in PAGES:                                              # covers no other button
+            a, b, a2, b2 = self.box(self.find("menu-" + page))
+            self.assertTrue(x2 <= a or a2 <= x or y2 <= b or b2 <= y, page)
+        for answer, sent in (("no", []), ("yes", [("system", {"what": "poweroff"})])):
+            self.link.sent.clear()
+            self.tap(self.find("menu-poweroff"))
+            self.assertEqual(self.link.sent, [])
+            self.tap(self.find(answer))
+            self.assertEqual(self.link.sent, sent)
+
     def test_menu_opens_every_page(self):
         self.make()
         for page in (*PAGES[1:], "count"):
