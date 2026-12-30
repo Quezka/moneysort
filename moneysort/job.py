@@ -55,6 +55,7 @@ LOOK_GAP = 230.0             # lens this far above the top of the pile when look
 LOOK_HIGHEST = 290.0         # nozzle height to look from when the pile's height is not known
 VIEW_MM = 200.0              # a coin let go nearer than this to the middle of the view could be counted again
 SAME = 0.01                  # two pictures of a coin's place differ less than this if nothing changed there
+SEEN_ABOUT = 0.1             # rims seen this much less than the best one's are as good
 SAME_LEVEL_MM = 15.0         # coins this much below the top one may go first; the camera still clears the pile
 
 
@@ -381,9 +382,17 @@ class CoinJob:
         out = []
         for c in coins:
             m = measure(f[0], c["px"], c["py"], c["r"])
-            if m is None or c["depth_ok"] and not MIN_MM <= m.diameter_px * c["depth_m"] * 1000 / f[1] <= MAX_MM:
+            piled = any(o is not c and math.hypot(o["px"] - c["px"], o["py"] - c["py"]) < o["r"] + c["r"] + 2 for o in coins)
+            outer = m and m.diameter_px / 2 > 1.15 * c["r"] and math.hypot(m.px - c["px"], m.py - c["py"]) < 0.15 * c["r"]
+            if piled and not outer:          # against other coins measure() takes their edges: the search's circle is better
+                px, py, r = c["px"], c["py"], c["r"]
+            elif m is None:
                 continue
-            c = {**c, "px": m.px, "py": m.py, "r": m.diameter_px / 2}
+            else:
+                px, py, r = m.px, m.py, m.diameter_px / 2
+            if c["depth_ok"] and not MIN_MM <= 2 * r * c["depth_m"] * 1000 / f[1] <= MAX_MM:
+                continue
+            c = {**c, "px": px, "py": py, "r": r}
             twin = next((o for o in out if math.hypot(o["px"] - c["px"], o["py"] - c["py"]) < c["r"] * 0.4), None)
             if twin is None:
                 out.append(c)
@@ -746,11 +755,14 @@ class CoinJob:
                 self._trouble(str(e))
 
     def _choose(self, coins, missed):
-        """The top coin; one that was just missed waits while others are about as high."""
+        """The top coin, of those at about one height one whose rim is seen best (nothing lies on it); one that was
+        just missed waits while others are about as high."""
         top = min(c["depth_m"] for c in coins)
         others = [c for c in coins if c["depth_m"] * 1000 <= top * 1000 + SAME_LEVEL_MM
                   and all(math.dist(self._place(c), m) > 10 for m in missed)]
-        return centering.pick_target(others or coins, self._optics()[0])
+        others = others or coins
+        best = max(c.get("seen", 1.0) for c in others)
+        return centering.pick_target([c for c in others if c.get("seen", 1.0) >= best - SEEN_ABOUT], self._optics()[0])
 
     def _saw(self, coin):
         self._n += 1

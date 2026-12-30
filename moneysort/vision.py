@@ -6,10 +6,13 @@ point, find coin-like circles, keep those whose centre depth is in range
 point (mm). Kept hardware-free (the caller supplies depth_at / deproject) so the
 detection logic can be exercised with a plain image + stub callables.
 
-A circle is found in two steps. Hough proposes many, on brightness, colour saturation and locally stretched contrast.
+A circle is found in two steps. Hough proposes many, on brightness, colour saturation, blue-yellow and locally stretched
+contrast.
 Each proposal is then checked: along 90 rays an edge whose slope points along the ray is looked for, a circle is fitted
 to those edges, and it counts only if enough of its rim is really there. So a coin whose edge melts into the light of a
 lamp on one side is still found from the rest of the rim, and letters, lamps and holes are not taken for coins.
+Of two circles that overlap, the one whose rim is missing inside the other is under it and is left out: in a pile only
+the coins on top are given, and each carries the share of its rim that is seen ("seen"), so the clearest is taken first.
 """
 import cv2
 import numpy as np
@@ -26,6 +29,9 @@ BURNT = 248           # this bright in every colour = burnt out
 SUPPORT = 0.6         # share of the rim that must be seen
 SHARPER = 1.06        # a circle moves to the sharp edge near it only if that is this much sharper
 WASHED = 0.55         # share of the surroundings burnt out above which there is no telling where a coin ends
+INSIDE = 8            # points of a rim inside another circle before it is judged who lies on whom
+HIDDEN = 0.55         # a rim seen on less than this share of them may be hidden under the other
+CLEARLY = 0.3         # and it is, if the other's rim is seen on this much more
 CAP = 16.0            # a slope across the rim steeper than this, grey levels per px, counts no more (see Rim)
 
 
@@ -49,24 +55,23 @@ def _gradients(img):
 
 
 def _candidates(img, lo, hi):
+    """Proposals, many of them wrong: brightness, saturation, blue-yellow and stretched contrast each see rims the
+    others miss, above all between coins of one metal lying on each other. Searched at half size: less grain."""
     grey = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    sat = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)[:, :, 1]
-    half = [cv2.resize(c, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA) for c in (grey, sat)]
-    local = cv2.createCLAHE(2.0, (8, 8)).apply(half[0])
-    runs = []                                               # (channel, scale, radii in the picture)
-    if lo < 24:
-        runs += [(grey, 1.0, lo, min(hi, 26)), (sat, 1.0, lo, min(hi, 26))]
-    a = max(lo, 22)
-    while a < hi:
-        b = min(hi, int(a * 1.8) + 1)
-        runs += [(c, 0.5, a, b) for c in (*half, local)]
-        a = b
+    yellow = cv2.normalize(cv2.cvtColor(img, cv2.COLOR_BGR2LAB)[:, :, 2], None, 0, 255, cv2.NORM_MINMAX)
+    half = [cv2.resize(c, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA) for c in
+            (grey, cv2.cvtColor(img, cv2.COLOR_BGR2HSV)[:, :, 1], cv2.createCLAHE(2.0, (8, 8)).apply(grey), yellow)]
     out = []
-    for ch, k, a, b in runs:
-        c = cv2.HoughCircles(cv2.GaussianBlur(ch, (0, 0), 1.0), cv2.HOUGH_GRADIENT, dp=1.5, minDist=max(5, a * k * 0.5),
-                             param1=70, param2=14 if k < 1 else 18, minRadius=max(3, int(a * k)), maxRadius=int(b * k) + 1)
-        if c is not None:
-            out.extend(c[0][:16] / k)
+    for ch in half:
+        ch = cv2.GaussianBlur(ch, (0, 0), 1.0)
+        a = max(lo, 6)
+        while a < hi:
+            b = min(hi, int(a * 1.6) + 1)
+            c = cv2.HoughCircles(ch, cv2.HOUGH_GRADIENT, dp=1.0, minDist=max(4, a * 0.2), param1=70, param2=12,
+                                 minRadius=max(3, a // 2), maxRadius=b // 2 + 1)
+            if c is not None:
+                out.extend(c[0][:40] * 2)
+            a = b
     return out
 
 
@@ -76,6 +81,9 @@ COS, SIN = np.cos(_A)[:, None], np.sin(_A)[:, None]
 
 _B = np.linspace(0, 2 * np.pi, 72, endpoint=False, dtype=np.float32)
 _RC, _RS = np.cos(_B), np.sin(_B)
+
+
+_ACROSS = np.array([-1.5, -0.75, 0.0, 0.75, 1.5])
 
 
 def _fit(px, py, keep):
@@ -229,13 +237,67 @@ def _plausible(img, x, y, r):
     return not (np.median(v) < 35 and v.std() < 8)
 
 
+def _arc(gx, gy, x, y, r):
+    """At which of the ANGLES points of the circle an edge runs along it -> (points x, points y, seen)."""
+    px, py = x + COS * (r + _ACROSS), y + SIN * (r + _ACROSS)              # angle, offset
+    ix = np.clip(np.rint(px).astype(np.int32), 0, gx.shape[1] - 1)
+    iy = np.clip(np.rint(py).astype(np.int32), 0, gx.shape[0] - 1)
+    dx, dy = gx[iy, ix], gy[iy, ix]
+    across = np.abs(dx * COS + dy * SIN)
+    v = np.where(across >= 0.85 * np.hypot(dx, dy), across, 0).max(axis=1)
+    some = v[v > 0]
+    least = max(2.0, 0.35 * float(np.median(some))) if len(some) else 2.0
+    return x + COS[:, 0] * r, y + SIN[:, 0] * r, v >= least
+
+
+def rim_seen(img, circles):
+    """For each (x, y, r) the share 0..1 of its rim that is seen: near 1 = a coin lying on top, with nothing on it."""
+    if not len(circles):
+        return []
+    gx, gy = _rim_gradients(img)
+    return [float(_arc(gx, gy, x, y, r)[2].mean()) for x, y, r in circles]
+
+
+def _uncovered(img, circles):
+    """Drop what lies under another circle: of two that overlap, the upper coin's rim runs on through the lower one,
+    while the lower one's rim is missing inside the upper. A circle put together from the rims of several coins goes
+    the same way. Covered coins are found once those on top are gone."""
+    if len(circles) < 2:
+        return circles
+    gx, gy = _rim_gradients(img)
+    arcs = [_arc(gx, gy, *s[:3]) for s in circles]
+    worst = np.zeros(len(circles))
+    for i, a in enumerate(circles):
+        for j, b in enumerate(circles):
+            if j <= i or np.hypot(a[0] - b[0], a[1] - b[1]) >= a[2] + b[2] - 3:
+                continue
+            seen = []                                          # share of each one's rim seen inside the other
+            for (px, py, have), o in ((arcs[i], b), (arcs[j], a)):
+                inside = np.hypot(px - o[0], py - o[1]) < o[2] - 2.5
+                seen.append(float(have[inside].mean()) if inside.sum() >= INSIDE else None)
+            if None not in seen:
+                under, over = (i, j) if seen[0] < seen[1] else (j, i)
+                if min(seen) < HIDDEN and max(seen) - min(seen) > CLEARLY:
+                    worst[under] = max(worst[under], max(seen) - min(seen))
+    return [s for s, w in zip(circles, worst) if not w]
+
+
+def _distinct(circles):
+    """The same proposal once, the first of each."""
+    c = np.float64(circles).reshape(-1, 3)
+    out = []
+    while len(c):
+        x, y, r = c[0]
+        out.append((x, y, r))
+        near = np.abs(c[:, :2] - c[0, :2]).max(axis=1) < max(4, 0.12 * r)
+        c = c[~(near & (np.abs(c[:, 2] - r) < 0.1 * r))]
+    return out
+
+
 def find(img, min_r, max_r, need=SUPPORT):
     """Circles (x, y, r, share of the rim seen, rms px), the surest first."""
     g = _gradients(img)
-    seen = []
-    for x, y, r in _candidates(img, min_r, max_r):
-        if not any(abs(x - a) < max(4, 0.12 * c) and abs(y - b) < max(4, 0.12 * c) and abs(r - c) < 0.1 * c for a, b, c in seen):
-            seen.append((x, y, r))
+    seen = _distinct(_candidates(img, min_r, max_r))
     if not seen:
         return []
     *cols, ok = supports(g, seen)
@@ -248,7 +310,7 @@ def find(img, min_r, max_r, need=SUPPORT):
         out = _stands_out(img, x, y, r)
         if out >= 5 and (out >= 10 or q >= need + 0.11):
             good.append((float(x), float(y), float(r), float(q), float(rms)))
-    return _on_the_rim(img, _merge(good))
+    return _uncovered(img, _on_the_rim(img, _merge(good)))
 
 
 def _on_the_rim(img, circles):
@@ -301,6 +363,7 @@ def _merge(good):
         if not clash:
             out.append(s)
         elif all(r > o[2] * 1.08 and q >= o[3] - 0.35 and np.hypot(x - o[0], y - o[1]) + o[2] < r * 1.12
+                 and (np.hypot(x - o[0], y - o[1]) < 0.15 * r or o[2] < 0.55 * r)     # concentric, or far smaller
                  for o in clash):                   # what was taken is only the inner disc or a numeral
             out = [o for o in out if o not in clash] + [s]
     return out
@@ -362,13 +425,13 @@ def detect_coins(bgr, depth_at, deproject, *, square=True, **params):
     out = img.copy()
     coins = []
     if circles is not None:
-        for cx, cy, r in np.round(circles[0]).astype(int):
+        for (cx, cy, r), seen in zip(np.round(circles[0]).astype(int), rim_seen(img, circles[0])):
             fx, fy = int(cx + ox), int(cy + oy)         # full-frame pixel
             d = depth_at(fx, fy)
             if not d or not (p["min_z"] <= d <= p["max_z"]):
                 if not p["require_depth"]:
                     coins.append({"px": fx, "py": fy, "r": int(r), "depth_ok": False,
-                                  "depth_m": 0.0, "depth_raw": float(d or 0.0), "cam_mm": None})
+                                  "depth_m": 0.0, "depth_raw": float(d or 0.0), "cam_mm": None, "seen": seen})
                     cv2.circle(out, (cx, cy), r, (0, 220, 255), 2)      # yellow = no depth
                     cv2.putText(out, f"{d:.2f}m" if d else "hole", (cx - r, cy - r - 4),   # why: out of range or no reading
                                 cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 220, 255), 1)
@@ -378,7 +441,7 @@ def detect_coins(bgr, depth_at, deproject, *, square=True, **params):
                 continue
             x, y, z = deproject(fx, fy, d)
             coins.append({"px": fx, "py": fy, "r": int(r), "depth_ok": True, "depth_m": float(d),
-                          "cam_mm": [x * 1000.0, y * 1000.0, z * 1000.0]})
+                          "cam_mm": [x * 1000.0, y * 1000.0, z * 1000.0], "seen": seen})
             cv2.circle(out, (cx, cy), r, (0, 255, 0), 2)
             cv2.circle(out, (cx, cy), 2, (0, 0, 255), 3)
             cv2.putText(out, f"{d:.2f}m", (cx - r, cy - r - 4),
