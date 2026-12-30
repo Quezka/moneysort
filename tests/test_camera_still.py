@@ -204,7 +204,7 @@ class StillTest(unittest.TestCase):
         coin, after = self.rs.roi.sets
         self.assertEqual(coin, (691, 271, 775, 355))            # inside the circle at (733, 313), radius 60
         self.assertEqual((after, self.rs.roi.modes), ((1, 2, 3, 4), {(1280, 720, 6)}))      # never in the normal stream
-        self.assertEqual(cam.still_info, {"exposure": 156, "gain": 64, "on_coin": True})
+        self.assertEqual(cam.still_info, {"exposure": None, "gain": None, "on_coin": True})
 
     def test_the_exposure_area_may_fail_in_any_way(self):
         for bad in ({"early": 1}, {"early": 9}, {"get": True}, {"put_back": 1}, {"put_back": 2}):

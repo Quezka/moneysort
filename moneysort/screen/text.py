@@ -254,7 +254,7 @@ IT.update({     # the camera page and its lines in the log
     "contrast": "contrasto", "brightness": "luminosità", "saturation": "saturazione", "gamma": "gamma",
     "backlight compensation": "controluce", "mains frequency": "frequenza di rete", "exposure mode": "modo esposizione",
     "white balance mode": "modo del bianco", "automatic": "automatico", "manual": "manuale", "off": "spenta",
-    "Automatic": "Auto", "Auto": "Auto", "Manual": "Manuale", "Now {0}": "Ora {0}", "By itself": "Automatico",
+    "Automatic": "Auto", "Auto": "Auto", "Manual": "Manuale", "By itself": "Automatico",
     "Main": "Principali", "Other": "Altre", "Copy from automatic": "Copia dall'automatico", "Defaults": "Predefinite",
     "No": "No", "Yes": "Sì", "Off": "No", "Mains": "Rete",
     "Changes show in the picture at once.": "Le modifiche si vedono subito nell'immagine.",
@@ -264,8 +264,9 @@ IT.update({     # the camera page and its lines in the log
     "Restore the camera settings?": "Rimettere le impostazioni della fotocamera?",
     "All camera settings go back to how they were at first.": "La fotocamera torna tutta come all'inizio.",
     "Restore": "Rimetti", "the camera does not offer these settings": "La fotocamera non offre queste regolazioni",
-    "the camera does not report its automatic values: check the picture":
-    "La fotocamera non dice i valori automatici: controlla l'immagine",
+    "the automatic picture could not be matched: check the picture":
+    "Immagine automatica non raggiunta: controlla l'immagine",
+    "Matching the automatic picture: a few seconds.": "Cerco la stessa immagine: qualche secondo.",
     "camera, {name}: {new}[, before {old}]": "fotocamera, {name}: {new}[, prima {old}]",
     "camera: automatic values copied[, exposure {ms} ms][, gain {gain}][, white balance {kelvin} K]":
     "fotocamera: copiati i valori automatici[, esposizione {ms} ms][, guadagno {gain}][, bianco {kelvin} K]",

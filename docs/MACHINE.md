@@ -82,6 +82,13 @@ A touch on the coin photo switches to the same photo with the edges of its relie
 both; `"red_edges": false` in `data/settings.json` sends the plain one only (restart after editing).
 **Avvicina**, on the same page, does move the arm: down to the photo distance above the coin. The last 50 tests are in `data/tests/`.
 
+## The camera settings (Fotocamera)
+
+**Auto** leaves exposure or white balance to the camera. It cannot tell which values it chose, so the page shows
+"Automatico" instead of a number. **Manuale** and **Copia dall'automatico** try values until the picture is as bright and
+as warm as the automatic one: this takes some seconds, and nothing may move in the picture meanwhile. If it does not
+succeed the page says so.
+
 ## Teaching your own coins (Impara moneta)
 
 A coin you have taught is recognised from its photos, on the machine: at once, without internet and at no cost. Only a

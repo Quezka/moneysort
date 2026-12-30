@@ -8,6 +8,8 @@ from datetime import date
 from types import SimpleNamespace
 from unittest import mock
 
+import numpy as np
+
 try:
     from moneysort import camera_settings, sim
     from moneysort import machine as mod
@@ -81,15 +83,80 @@ class ControlsTest(unittest.TestCase):
             c.step(name, 1)
         self.assertEqual(self.go(), [])
 
-    def test_manual_starts_from_what_the_camera_was_doing(self):
+    def picture(self, light=None, warm=None):
+        """What a real camera would show: a curve, not a straight line; the automatic modes give `auto`."""
+        v = self.s.real.values
+        if v["enable_auto_exposure"]:
+            light = self.auto[0]
+        else:
+            light = v["exposure"] * v["gain"] / 64
+        kelvin = self.auto[1] if v["enable_auto_white_balance"] else v["white_balance"]
+        g = 255 * min(1.0, light / 3000) ** 0.45
+        red = 1 + self.warm * (kelvin - 4600) / 5000
+        return np.full((480, 640, 3), (g * 0.7 / red, g, min(255, g * 0.7 * red)), np.float32).astype(np.uint8)
+
+    def pictures(self, n):
+        for _ in range(n):
+            self.c.look(self.s, self.picture())
+
+    def test_manual_finds_the_picture_the_camera_had(self):
+        for light, kelvin, warm in ((700, 5600, 1), (40, 3200, -1), (156, 4600, 1), (2500, 6400, 1)):
+            with self.subTest(light=light, kelvin=kelvin, warm=warm):
+                self.auto, self.warm = (light, kelvin), warm
+                c = self.make()
+                self.pictures(3)
+                before = self.picture().mean(axis=(0, 1))
+                c.copy_auto()
+                self.go()
+                self.assertTrue(c.matching)
+                self.assertFalse(c.idle())                      # not saved before it is over
+                self.pictures(130)
+                self.assertTrue(c.idle())
+                self.assertFalse(c.guessed)
+                self.assertEqual({k: v for k, v in c.manual.items() if k.startswith("auto")},
+                                 {"auto_exposure": False, "auto_white_balance": False})
+                after = self.picture().mean(axis=(0, 1))
+                self.assertLess(max(abs(np.log(after / before))), 0.06)
+                if light == 700:                                # more gain before a very long exposure
+                    self.assertGreater(c.manual["gain"], 64)
+
+    def test_one_mode_made_manual_leaves_the_other_alone(self):
+        self.auto, self.warm = (600, 5600), 1
         c = self.make()
-        c.seen({"exposure": 333, "gain": 20, "white_balance": None})
+        self.pictures(1)
         c.set("auto_exposure", False)
-        self.assertEqual(self.go(), [("enable_auto_exposure", 0), ("exposure", 333), ("gain", 20)])
-        self.assertEqual((c.manual_exposure, c.exposure(), c.manual_white_balance), (True, 333, False))
-        c.set("auto_exposure", True)
-        self.assertEqual(self.go(), [("enable_auto_exposure", 1)])
-        self.assertIsNone(c.exposure())
+        self.go()
+        self.pictures(70)
+        self.assertEqual((c.idle(), c.manual_exposure, c.manual_white_balance), (True, True, False))
+        own = dict(c.manual)
+        for auto in (True, False):                              # back again: the operator's values, no new search
+            c.set("auto_exposure", auto)
+            self.go()
+        self.assertEqual((c.manual, c.idle()), (own, True))
+
+    def test_a_search_ends_when_the_picture_does_not_follow_or_the_operator_chooses(self):
+        self.auto, self.warm = (600, 5600), 1
+        c = self.make()
+        self.pictures(1)
+        dark = np.zeros((480, 640, 3), np.uint8)
+        c.copy_auto()
+        self.go()
+        for _ in range(130):
+            c.look(self.s, dark)                                # a hand over the lens
+        self.assertEqual((c.idle(), c.guessed), (True, True))
+        c = self.make()
+        self.pictures(1)
+        c.copy_auto()
+        self.go()
+        c.set("exposure", 77)
+        self.go()
+        self.assertTrue(c.idle())
+        self.pictures(40)
+        self.assertEqual(c.exposure(), 77)
+        c = self.make()                                         # no picture yet
+        c.copy_auto()
+        self.go()
+        self.assertEqual((c.idle(), c.guessed), (True, True))
 
     def test_quick_changes_merge_and_the_last_wins(self):
         c = self.make({"auto_exposure": False, "exposure": 156, "gain": 64})
@@ -130,19 +197,6 @@ class ControlsTest(unittest.TestCase):
         c.set("auto_exposure", False)
         self.assertEqual(self.go(), [])
         self.assertEqual((c.manual, c.manual_exposure), ({}, False))
-
-    def test_copy_takes_the_values_of_the_automatic_modes(self):
-        c = self.make()
-        c.seen({"exposure": 420, "gain": 33, "white_balance": 5123})
-        c.copy_auto()
-        self.go()
-        self.assertEqual(c.manual, {"auto_exposure": False, "exposure": 420, "gain": 33,
-                                    "auto_white_balance": False, "white_balance": 5120})
-        self.assertFalse(c.guessed)
-        c = self.make()                                         # pictures that say nothing
-        c.copy_auto()
-        self.go()
-        self.assertEqual((c.manual["exposure"], c.guessed), (156, True))
 
     def test_defaults(self):
         c = self.make({"auto_exposure": False, "exposure": 900, "gain": 3, "brightness": 20})
@@ -400,7 +454,7 @@ class PageTest(test_screen.ScreenTest if test_screen else unittest.TestCase):
 
     def test_keys_change_the_camera(self):
         self.open()
-        self.assertEqual(self.shown("setting-exposure"), "Ora 15,6 ms")
+        self.assertEqual(self.shown("setting-exposure"), "Automatico")
         self.assertFalse(self.find("more-exposure").property("on"))
         self.assertFalse(self.find("more-gain").property("on"))
         self.tap(self.find("manual-exposure"))
@@ -465,7 +519,7 @@ class PageTest(test_screen.ScreenTest if test_screen else unittest.TestCase):
                 self.now()
                 sensor = self.real.state()["sensor"]
                 for problem in ("", "auto_white_balance", "backlight_compensation"):
-                    self.update(language=lang, sensor={**sensor, "problem": problem})
+                    self.update(language=lang, sensor={**sensor, "problem": problem, "matching": not problem})
                     for page in (0, 1):
                         self.tap(self.find(f"cameraPage-{page}"))
                         self.spin()

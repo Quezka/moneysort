@@ -6,6 +6,10 @@ a change or read `snapshot()`; only the thread that owns the camera calls `apply
 
 `manual` holds only what the operator has chosen. An empty one writes nothing to the sensor.
 Exposure is in units of 100 microseconds, as the colour sensor counts it.
+
+What the automatic modes choose cannot be read: the D435 reports its manual registers, with every picture too
+(librealsense: ACTUAL_EXPOSURE of the colour sensor is md_rgb_control.manual_exp). So when a mode becomes manual, the
+values are found from the pictures: changed until the picture is as bright, or as warm, as the automatic one was.
 """
 import logging
 import math
@@ -18,6 +22,45 @@ NAMES = ("exposure", "gain", "white_balance", "sharpness", "contrast", "brightne
 FLAGS = {"auto_exposure": ("enable_auto_exposure", ("exposure", "gain")),
          "auto_white_balance": ("enable_auto_white_balance", ("white_balance",))}
 GROUP = {n: flag for flag, (_, names) in FLAGS.items() for n in names}      # value -> the automatic mode that owns it
+
+
+SETTLE = 4          # pictures until a new value shows
+TRIES = 12          # values tried for one mode
+NEAR = 0.03         # near enough: the difference of the logarithms (3 %)
+LONG = 330          # 33 ms: beyond it more gain comes before a longer exposure
+
+
+def look_of(img):
+    """{mode: what it decides, as a logarithm}. Green is not touched by the white balance."""
+    b, g, r = (float(v) + 1 for v in img[::8, ::8].reshape(-1, 3).mean(axis=0))
+    return {"auto_exposure": math.log(g), "auto_white_balance": math.log(r / b)}
+
+
+class _Match:
+    """The search for the manual values of one mode. x is log(light) or kelvin, y is from look_of()."""
+
+    def __init__(self, flag, goal, x, reach, probe, slope):
+        self.flag, self.goal, self.x = flag, goal, x
+        self.reach, self.probe, self.slope = reach, probe, slope    # the longest step, the first one, y per x
+        self.skip, self.tries, self.seen, self.best = SETTLE, 0, None, None
+
+    def next(self, y):
+        """The next x to try, or None when it is over."""
+        off = y - self.goal
+        if self.best is None or abs(off) < abs(self.best[0]):
+            self.best = (off, self.x)
+        self.tries += 1
+        if abs(off) <= NEAR or self.tries >= TRIES:
+            return None
+        if self.seen and abs(self.x - self.seen[0]) > 1e-9:
+            slope = (y - self.seen[1]) / (self.x - self.seen[0])
+            if abs(slope) * self.reach < NEAR:
+                return None                         # the picture does not follow
+            self.slope = slope
+        self.seen = (self.x, y)
+        step = -off / self.slope if self.slope else self.probe
+        self.skip = SETTLE
+        return self.x + max(-self.reach, min(self.reach, step))
 
 
 def number(v):
@@ -34,8 +77,9 @@ class Controls:
         self.ranges = {}            # name -> (min, max, step, default), as the sensor reports them
         self.refused = (0, "")      # (how many so far, the last setting the sensor refused)
         self.problem = ""           # the setting whose refusal still stands
-        self.guessed = False        # the last copy had to do without the values the pictures report
-        self._read, self._seen = {}, {}
+        self.guessed = False        # the last search did not reach the automatic picture
+        self._read, self._look = {}, {}     # _look: the last picture of each mode while it was automatic
+        self._matches = []          # searches: the first one is running
         self._pending, self._doing = {}, {}
         self._reset = self._copy = self._all = self._working = False
 
@@ -92,7 +136,7 @@ class Controls:
     def idle(self):
         """Nothing asked for is still waiting for the camera."""
         with self._lock:
-            return not (self._pending or self._reset or self._copy or self._working)
+            return not (self._pending or self._reset or self._copy or self._working or self._matches)
 
     def due(self):
         with self._lock:
@@ -118,17 +162,76 @@ class Controls:
             for n, r in self.ranges.items():
                 if n not in NAMES:
                     continue
-                if self._allowed(n):
+                if self._allowed(n):        # what an automatic mode chooses is not known
                     values[n] = self._latest(n, r[3])
-                elif n in self._seen:       # automatic: what the camera is doing now, if the pictures say
-                    values[n] = self._seen[n]
             return {"ranges": {n: list(r) for n, r in self.ranges.items() if n in NAMES}, "auto": auto,
-                    "values": values, "problem": self.problem}
+                    "values": values, "problem": self.problem, "matching": bool(self._matches)}
 
     # --- only in the camera's thread ----------------------------------------
-    def seen(self, values):
-        """What the latest picture says about how it was taken."""
-        self._seen = {k: v for k, v in values.items() if v is not None}
+    @property
+    def matching(self):
+        return bool(self._matches)
+
+    def look(self, sensor, img):
+        """Every picture of the normal stream: remember what the automatic modes make of it, or go on searching."""
+        now = look_of(img)
+        for flag in FLAGS:
+            if self.manual.get(flag, self.auto_default[flag]):
+                self._look[flag] = now[flag]
+        if not self._matches:
+            return
+        m = self._matches[0]
+        if m.skip > 0:
+            m.skip -= 1
+            return
+        x = m.next(now[m.flag])
+        if x is not None:
+            before = self._values(m.flag, m.x)
+            m.x = x
+            if self._values(m.flag, x) != before and self._put(sensor, m):
+                return
+        if abs(m.best[0]) > NEAR:
+            self.guessed = True
+        m.x = m.best[1]
+        self._put(sensor, m)
+        with self._lock:
+            self._matches = self._matches[1:]
+
+    def _values(self, flag, x):
+        """{setting: value} for the x of a search."""
+        if flag == "auto_white_balance":
+            return {"white_balance": self._snap("white_balance", x)}
+        light = math.exp(x)                         # the exposure it takes at the default gain
+        if "gain" not in self.ranges:
+            return {"exposure": self._snap("exposure", light)}
+        _, high, _, usual = self.ranges["gain"]
+        gain = usual if light <= LONG else min(high, usual * light / LONG)
+        return {"exposure": self._snap("exposure", light * usual / gain), "gain": self._snap("gain", gain)}
+
+    def _put(self, sensor, m):
+        ok = True
+        for n, v in self._values(m.flag, m.x).items():
+            if self.manual.get(n) != v:
+                if self._write(sensor, n, v):
+                    self._keep(n, v)
+                else:
+                    ok = False
+        return ok
+
+    def _search(self, sensor, flag):
+        """The mode is manual now: find the values that give the picture it had."""
+        name = FLAGS[flag][1][0]
+        if name not in self.ranges:
+            return
+        if flag not in self._look:                  # no picture yet
+            self.guessed = True
+            return
+        usual = self.ranges[name][3]
+        m = (_Match(flag, self._look[flag], math.log(max(usual, 1)), 2.0, 0, 0.5) if flag == "auto_exposure" else
+             _Match(flag, self._look[flag], usual, 1200, 400, 0))
+        self._put(sensor, m)
+        with self._lock:
+            self._matches = [*(o for o in self._matches if o.flag != flag), m]
 
     def apply(self, sensor, restart=False):
         """Write what is waiting. `restart`: a new stream, so write everything chosen again."""
@@ -138,6 +241,11 @@ class Controls:
             self._doing, self._pending = self._pending, {}
             self._reset = self._copy = self._all = False
             self._working = True
+            if reset or copy or any(n in NAMES for n in self._doing):
+                self._matches = []                  # the picture changes for another reason: keep what was found
+            self._matches = [m for m in self._matches if m.flag not in self._doing]
+            for m in self._matches:
+                m.skip = SETTLE
         try:
             if everything or not self.ranges:
                 self._ranges(sensor)
@@ -217,47 +325,29 @@ class Controls:
             self._write(sensor, flag, self.auto_default[flag])
 
     def _take_over(self, sensor):
-        """The values of the automatic modes become the manual ones."""
+        """The automatic modes become manual, with the same picture."""
         self.guessed = False
-        for flag, (_, names) in FLAGS.items():
-            if not self.manual.get(flag, self.auto_default[flag]):
-                continue
-            now = {}
-            for n in names:             # read before the mode is switched off
-                if n not in self.ranges:
-                    continue
-                if n in self._seen:
-                    now[n] = self._seen[n]
-                    continue
-                self.guessed = True
-                try:
-                    now[n] = sensor.get(n)
-                except Exception as e:
-                    log.warning("camera setting %s not readable: %s", n, e)
-            if self._write(sensor, flag, False):
+        for flag in FLAGS:
+            if self.manual.get(flag, self.auto_default[flag]) and self._write(sensor, flag, False):
                 self._keep(flag, False)
-                for n, v in now.items():
-                    v = self._snap(n, v)
-                    if self._write(sensor, n, v):
-                        self._keep(n, v)
+                self._search(sensor, flag)
 
     def _mode(self, sensor, flag, auto):
         auto = bool(auto)
-        names = [n for n in FLAGS[flag][1] if n in self.ranges]
-        start = {}
-        for n in names if not auto else ():
-            v = self._doing.get(n, self.manual.get(n, self._seen.get(n)))
-            if v is None:
-                try:
-                    v = sensor.get(n)
-                except Exception:
-                    v = self.ranges[n][3]
-            start[n] = self._snap(n, v)
+        was = self.manual.get(flag, self.auto_default[flag])
         if not self._write(sensor, flag, auto):
             return
         self._keep(flag, auto)
+        if auto:
+            return
+        names = [n for n in FLAGS[flag][1] if n in self.ranges]
+        start = {n: self._doing.pop(n, self.manual.get(n)) for n in names}
+        if was and all(v is None for v in start.values()):
+            self.guessed = False
+            self._search(sensor, flag)              # nothing chosen before: begin with the picture as it is
+            return
         for n, v in start.items():                  # manual from the first picture on: all values are ours
-            self._doing.pop(n, None)
+            v = self._snap(n, self.ranges[n][3] if v is None else v)
             if self._write(sensor, n, v):
                 self._keep(n, v)
 

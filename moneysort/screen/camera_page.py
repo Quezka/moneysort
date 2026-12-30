@@ -30,7 +30,7 @@ def sensor_view(s, idle, tr, lang):
         v = values.get(name)
         text = "–" if v is None else shown(name, v, lang)
         if by_itself:
-            text = tr("By itself") if v is None else tr("Now {0}").format(text)
+            text = tr("By itself")
         choices = []
         if name in CHOICES:
             choices = [{"value": k, "name": tr(t), "chosen": v == k} for k, t in CHOICES[name].items() if low <= k <= high]
@@ -44,6 +44,8 @@ def sensor_view(s, idle, tr, lang):
     if problem:
         title = TITLES.get(problem) or {"auto_exposure": "Exposure mode", "auto_white_balance": "White balance mode"}[problem]
         notes.append({"text": tr("The camera refused: {0}. The earlier value stays.").format(tr(title)), "bad": True})
+    if sensor.get("matching"):
+        notes.append({"text": tr("Matching the automatic picture: a few seconds."), "bad": False})
     if auto.get("auto_exposure") is False and e and fps and e * fps > 10000:
         notes.append({"text": tr("Long exposure: the picture is slower."), "bad": True})
     if auto.get("auto_exposure") and "gain" in ranges:

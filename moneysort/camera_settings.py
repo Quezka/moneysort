@@ -83,7 +83,7 @@ class CameraSettings:
             self.events.add("sensor_copied", ms=e and round(e / 10, 1), gain=new.get("gain"),
                             kelvin=new.get("white_balance"))
             if self.ctl.guessed:
-                self.tell("the camera does not report its automatic values: check the picture", bad=True)
+                self.tell("the automatic picture could not be matched: check the picture", bad=True)
             return
         for name in (*FLAGS, *NAMES):
             if name not in touched or name not in new:  # what came with a switch to manual was not chosen

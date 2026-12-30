@@ -208,14 +208,18 @@ class SimCamera(Camera):
             circ(c.r * .72, tuple(v * .8 for v in col), 2)
             cv2.circle(z, (o[0] // 16, o[1] // 16), round(c.r * k), c.z, -1)
         self.tune()
-        img = self.sensor.show(img)
+        raw, img = img, self.sensor.show(img)
+        with self._tuning:
+            self.controls.look(self.sensor, img)
+            while self.controls.matching:                 # many pictures of the real camera
+                img = self.sensor.show(raw)
+                self.controls.look(self.sensor, img)
         return img, (lens - z).clip(0, 65535).astype(np.uint16)
 
     def tune(self):
         """There is no camera thread here: what is waiting is written before a picture."""
         with self._tuning:
             if self.controls.due():
-                self.controls.seen(SimSensor.AUTO)
                 self.controls.apply(self.sensor)
 
     def _render(self):

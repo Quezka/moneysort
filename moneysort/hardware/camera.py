@@ -167,7 +167,8 @@ def _metadata(frame, name):
 
 
 def _exposure(frame):
-    """(exposure in tenths of a millisecond, gain) of a colour picture; None for what the driver does not report."""
+    """(exposure in tenths of a millisecond, gain) of a colour picture taken with manual exposure; None for what the
+    driver does not report. In automatic mode these are still the manual registers: not used then."""
     return [_metadata(frame, "actual_exposure"), _metadata(frame, "gain_level")]
 
 
@@ -359,6 +360,8 @@ class Camera:
                     if not color:
                         raise RuntimeError("no colour picture")
                     exposure, gain = _exposure(color)
+                    if not self.controls.manual_exposure:
+                        exposure = gain = None
                     req.info = {"exposure": exposure, "gain": gain, "on_coin": bool(metering and metering.on)}
                     req.result = (np.array(color.get_data()), color.profile.as_video_stream_profile().intrinsics)
                     break
@@ -415,10 +418,8 @@ class Camera:
                 img = np.array(color.get_data())                 # BGR
                 dep = np.array(depth.get_data())                 # uint16 HxW
                 intr = depth.profile.as_video_stream_profile().intrinsics
-                if self.controls.active:
-                    self.controls.seen({"exposure": _metadata(color, "actual_exposure"),
-                                        "gain": _metadata(color, "gain_level"),
-                                        "white_balance": _metadata(color, "white_balance")})
+                if self.controls.active and self._sensor:
+                    self.controls.look(self._sensor, img)
                 with self._lock:
                     self._color, self._depth, self._intr = img, dep, intr
                     self.count += 1
