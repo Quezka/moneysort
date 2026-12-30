@@ -105,14 +105,14 @@ the documented CLI paths don't change).
 Pi 4B → 3× 2DM442 open-loop stepper drivers, 24V PSU. Common-cathode direct-3.3V
 wiring (no level shifter). Shared enable on **GPIO26** (active-low: LOW=enabled).
 Axes: **x**=elbow (STEP5/DIR6), **y**=shoulder (STEP17/DIR27), **z**=base
-(STEP23/DIR24). NC home switches (internal pull-up): x=GPIO7, y=GPIO8; z has none
+(STEP23/DIR24). NC home switches (internal pull-up): x=GPIO25, y=GPIO8; z has none
 (continuous). not-home=LOW, at-home/broken=HIGH (fail-safe).
 
 ## Calibration & limits (all axes done)
 
 | Axis | Joint | Steps/rev | Range | Home |
 |------|-------|-----------|-------|------|
-| **x** | elbow | 132,000 | 0 … −90° (0 … −33,000 steps) | switch GPIO7, home_dir +1 |
+| **x** | elbow | 132,000 | 0 … −90° (0 … −33,000 steps) | switch GPIO25, home_dir +1 |
 | **y** | shoulder | 132,000 | 0 … 80° (0 … 29,333 steps; `SHOULDER_MAX_DEG`) | switch GPIO8, home_dir −1 |
 | **z** | base | 157,005 | continuous | no switch |
 

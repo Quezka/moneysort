@@ -47,7 +47,7 @@ RETURN_ZERO_PPS = 6000
 # (fail-safe -- a disconnected switch reads as triggered and stops motion).
 JOINTS = {
     "x": {"step": 5,  "dir": 6,  "invert": False, "travel": 33000,
-          "steps_per_rev": 132000, "home_pin": 7, "home_dir": 1},             # elbow: 0..-33000 steps = 0..-90 deg, home (0) toward +steps
+          "steps_per_rev": 132000, "home_pin": 25, "home_dir": 1},             # elbow: 0..-33000 steps = 0..-90 deg, home (0) toward +steps
     "y": {"step": 17, "dir": 27, "invert": False, "travel": round(SHOULDER_MAX_DEG / 360 * 132000),
           "steps_per_rev": 132000, "home_pin": 8, "home_dir": -1},            # shoulder: 0..33000 steps = 0..90 deg, home (0) toward -steps
     "z": {"step": 23, "dir": 24, "invert": False, "steps_per_rev": 157005,

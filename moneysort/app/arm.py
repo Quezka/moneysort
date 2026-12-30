@@ -2,7 +2,7 @@
 """Multi-axis arm built from Stepper joints sharing one gpiochip handle.
 
 Pins and calibration live in `moneysort.config.JOINTS` (see docs/PINOUT.md):
-    x = elbow (home switch GPIO7)   y = shoulder (home switch GPIO8)
+    x = elbow (home switch GPIO25)   y = shoulder (home switch GPIO8)
     z = base (continuous, no switch)
 Shared enable on GPIO26 (active-low). All '-' terminals bus to Pi GND.
 If a joint runs the wrong way, set "invert": True for it in JOINTS.

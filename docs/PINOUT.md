@@ -93,7 +93,7 @@ triggered and stops motion.
 | Axis | Joint | GPIO | Header pin | Toward home | Reading |
 |------|-------|------|-----------|-------------|---------|
 | **y** | shoulder | GPIO8 | 24 | **negative** steps | not-home = LOW, at-home = HIGH | wired ✓ |
-| **x** | elbow | GPIO7 | 26 | **positive** steps *(verified)* | not-home = LOW, at-home = HIGH | wired ✓ |
+| **x** | elbow | GPIO25 | 22 | **positive** steps *(verified)* | not-home = LOW, at-home = HIGH | wired ✓ |
 
 - `z` (base) has no switch — continuous rotation.
 - **Homing** (`find_home`): coarse jog toward the switch until HIGH, back off

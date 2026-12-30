@@ -20,7 +20,7 @@ The three joints:
 
 | Axis | Joint | STEP / DIR | Home switch | Range |
 |------|-------|-----------|-------------|-------|
-| **x** | elbow | GPIO5 / GPIO6 | GPIO7 | 0 … −90° |
+| **x** | elbow | GPIO5 / GPIO6 | GPIO25 | 0 … −90° |
 | **y** | shoulder | GPIO17 / GPIO27 | GPIO8 | 0 … 90° |
 | **z** | base | GPIO23 / GPIO24 | none (continuous) | 360° |
 
